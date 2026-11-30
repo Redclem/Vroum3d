@@ -390,7 +390,7 @@ void Instance::quick_submit(VkCommandBuffer cmd_buf, VkQueue queue)
   vkDestroyFence(m_dev, fnc, nullptr);
 }
 
-void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_contents, VkClearColorValue clear_color_value)
+void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_contents, VkClearColorValue clear_color_value, float depth_clear_value)
 {
   std::array<VkImageMemoryBarrier2, 2> barriers = {{{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                                      nullptr,
@@ -441,7 +441,7 @@ void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_co
                                  VK_IMAGE_LAYOUT_UNDEFINED,
                                  VK_ATTACHMENT_LOAD_OP_CLEAR,
                                  VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                                 {.depthStencil = {1.0, 1}}};
+                                 {.depthStencil = {depth_clear_value, 1}}};
 
   VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO,
                      nullptr,

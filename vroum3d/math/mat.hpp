@@ -249,23 +249,37 @@ auto translate(const Vec &v)
  * @param nearz NearZ plane
  * @param farz FarZ plane
  */
-template<typename ScalT = float>
+template<typename ScalT = float, bool ReverseZ = false>
 auto proj(ScalT angle, ScalT ar, ScalT nearz, ScalT farz)
 {
   typedef mat<ScalT, 4> res_t;
 
   // Nearz, farz associated parameters for transform z := a + b / z
-
-  ScalT a = 1 / (1 - nearz / farz);
-  ScalT b = a * nearz;
-
   ScalT angle_tan = std::tan(angle / 2);
 
-  res_t res = res_t::scale(generic_vec4<ScalT>(1 / angle_tan, ar / angle_tan, -a, 0));
-  res[2][3] = -b;
-  res[3][2] = -1;
+  if constexpr(ReverseZ)
+  {
+    ScalT inv_range = ScalT(1) / (farz - nearz);
+    ScalT m22 = nearz * inv_range;
+    ScalT m23 = farz * nearz * inv_range;
 
-  return res;
+    res_t res = res_t::scale(generic_vec4<ScalT>(1 / angle_tan, ar / angle_tan, m22, 0));
+    res[2][3] = m23;
+    res[3][2] = -1;
+
+    return res;
+  }
+  else
+  {
+    ScalT a = 1 / (1 - nearz / farz);
+    ScalT b = a * nearz;
+
+    res_t res = res_t::scale(generic_vec4<ScalT>(1 / angle_tan, ar / angle_tan, -a, 0));
+    res[2][3] = -b;
+    res[3][2] = -1;
+
+    return res;
+  }
 }
 
 template<typename ScalT, std::size_t n>
