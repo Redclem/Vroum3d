@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
+#include <vulkan/vulkan_core.h>
 
 using namespace Vroum3d::Core;
 
@@ -119,13 +120,16 @@ VkDescriptorSetLayout PipelineResource::get_descriptor_set_layout(DescriptorSetD
   constexpr VkDescriptorBindingFlags c_null_desc_flags =
     VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
 
-  if(binds.back().descriptorCount == 0)
-  {
-    flags.reserve(binds.size());
-    flags.assign(binds.size(), 0);
-    flags.back() = c_null_desc_flags;
 
-    binds.back().descriptorCount = c_variable_binding_max_size;
+  if(auto var_size_bind = std::find_if(binds.begin(), binds.end(), [](const VkDescriptorSetLayoutBinding &bind) { return bind.descriptorCount == 0; });
+     var_size_bind != binds.end())
+  {
+    uint32_t var_bind_idx = var_size_bind - binds.begin();
+
+    flags.assign(binds.size(), 0);
+    flags[var_bind_idx] = c_null_desc_flags;
+
+    var_size_bind->descriptorCount = c_variable_binding_max_size;
 
     fi =
       VkDescriptorSetLayoutBindingFlagsCreateInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, nullptr, std::uint32_t(flags.size()), flags.data()};
