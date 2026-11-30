@@ -223,6 +223,8 @@ public:
 
   VkImageView depth_view() const { return m_frame_sync[m_next_frame].depth_view; }
 
+  VkImageView depth_view(std::uint32_t frame) const { return m_frame_sync[frame].depth_view; }
+
   VkImage depth_image() const { return m_frame_sync[m_next_frame].depth_image; }
 
   const VkFormat &color_format() const { return m_sw_format.format; }
@@ -291,7 +293,7 @@ public:
   }
 
   void begin_rendering(VkCommandBuffer buffer, bool secondary_contents = false, VkClearColorValue clear_color_value = {{0.0f, 0.0f, 0.0f, 0.0f}},
-                       float depth_clear_value = 0.0f);
+                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE);
   void end_rendering(VkCommandBuffer cmd_buf);
 
   void set_dynamic_viewport_scissor(VkCommandBuffer cmd_buf)

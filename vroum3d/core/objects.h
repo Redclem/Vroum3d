@@ -265,8 +265,8 @@ public:
   operator VkCommandBuffer() const { return cmd_buf(); }
 
   void begin_rendering(DisplayInstance &inst, bool secondary_contents = false, VkClearColorValue clear_color_value = {{0.0f, 0.0f, 0.0f, 0.0f}},
-                       float depth_clear_value = 0.0f)
-  { inst.begin_rendering(m_cmd_buf, secondary_contents, clear_color_value, depth_clear_value); }
+                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE)
+  { inst.begin_rendering(m_cmd_buf, secondary_contents, clear_color_value, depth_clear_value, depth_store_op); }
 
   void end_rendering(DisplayInstance &inst) { inst.end_rendering(m_cmd_buf); }
 
