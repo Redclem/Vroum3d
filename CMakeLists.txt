@@ -102,6 +102,7 @@ endif()
 target_compile_options(vroum3d PRIVATE ${VROUM3D_CXXFLAGS})
 target_link_libraries(vroum3d PUBLIC SDL3::SDL3  spirv-reflect-static volk::volk)
 target_include_directories(vroum3d INTERFACE vroum3d ext)
+target_compile_definitions(vroum3d PUBLIC VK_NO_PROTOTYPES)
 
 find_package(Vulkan REQUIRED COMPONENTS glslc)
 

@@ -63,9 +63,15 @@ struct DescriptorImageInfo : VkDescriptorImageInfo
   {
     imageView = view;
     imageLayout = layout;
+    sampler = VK_NULL_HANDLE;
   }
 
-  DescriptorImageInfo(VkSampler samp) { sampler = samp; }
+  DescriptorImageInfo(VkSampler samp)
+  {
+    sampler = samp;
+    imageView = VK_NULL_HANDLE;
+    imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  }
 
   DescriptorImageInfo(VkSampler samp, VkImageView view, VkImageLayout lay = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
   {
