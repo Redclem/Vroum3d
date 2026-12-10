@@ -58,8 +58,10 @@ public:
 
     auto operator<=>(const DescriptorSetDescription &rhs) const
     {
-      return std::lexicographical_compare_three_way(bindings.begin(), bindings.end(), rhs.bindings.begin(), rhs.bindings.end(),
-                                                    [](const auto &a, const auto &b) { return a.second <=> b.second; });
+      return std::lexicographical_compare_three_way(bindings.begin(), bindings.end(), rhs.bindings.begin(), rhs.bindings.end(), [](const auto &a, const auto &b) {
+        if(auto cmp = a.first <=> b.first; cmp != std::strong_ordering::equal) return cmp;
+        return a.second <=> b.second;
+      });
     }
   };
 

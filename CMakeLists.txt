@@ -144,6 +144,42 @@ function(add_shader sh)
   add_dependencies(vroum3d_shaders "shader_${sh}")
 endfunction()
 
+function(add_shader_no_opt sh)
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(GLSLC_FLAGS "-g")
+  else()
+    set(GLSLC_FLAGS "-O0")
+  endif()
+
+  set(SHADERS_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+  set(SHADERS_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+
+  set(SH_SRC "${SHADERS_SOURCE_DIR}/${sh}")
+  set(SH_SPV "${SHADERS_BINARY_DIR}/${sh}.spv")
+  set(SH_DEP "${SH_SPV}.d")
+
+  file(MAKE_DIRECTORY "${SHADERS_BINARY_DIR}")
+
+  add_custom_command(
+    OUTPUT "${SH_SPV}"
+    COMMAND "glslc"
+            "--target-env=vulkan1.4"
+            "${GLSLC_FLAGS}"
+            "-MD" "-MF" "${SH_DEP}"
+            "${SH_SRC}"
+            "-o" "${SH_SPV}"
+    DEPENDS "${SH_SRC}"
+    DEPFILE "${SH_DEP}"
+    VERBATIM
+  )
+
+  add_custom_target("shader_${sh}" ALL
+    DEPENDS "${SH_SPV}"
+  )
+
+  add_dependencies(vroum3d_shaders "shader_${sh}")
+endfunction()
+
 function(add_example ex_name)
 
 	add_executable(${ex_name} "examples/${ex_name}.cpp")
