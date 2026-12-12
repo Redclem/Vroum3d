@@ -11,21 +11,31 @@
 using namespace Vroum3d::Gui;
 
 void Element::init()
-{ base()->register_element(this); }
+{
+  base()->register_element(this);
+}
 
 void Element::arrange() {}
 
 void Frame::init()
-{ Element::init(); }
+{
+  Element::init();
+}
 
 void Frame::upload_buffer(char* buffer_data_ptr)
-{ frame_write_buffer(buffer_data_ptr + Element::c_buffer_size + m_buffer_offset, Rect(position()).shrink(m_margin), m_border); }
+{
+  frame_write_buffer(buffer_data_ptr + Element::c_buffer_size + m_buffer_offset, Rect(position()).shrink(m_margin), m_border);
+}
 
 void Frame::record_render_commands(RenderCommands &rc)
-{ frame_render(rc, m_buffer_offset + Element::c_buffer_size); }
+{
+  frame_render(rc, m_buffer_offset + Element::c_buffer_size);
+}
 
 void Image::init()
-{ Element::init(); }
+{
+  Element::init();
+}
 
 void Image::upload_buffer(char* buffer_data_ptr)
 {
@@ -40,7 +50,9 @@ void Image::upload_buffer(char* buffer_data_ptr)
 }
 
 void Image::record_render_commands(RenderCommands &rc)
-{ rc.texture(m_buffer_offset + Element::c_buffer_size, 4, m_texture->set_index); }
+{
+  rc.texture(m_buffer_offset + Element::c_buffer_size, 4, m_texture->set_index);
+}
 
 void Image::arrange()
 {
@@ -66,11 +78,14 @@ void Image::arrange()
 void Label::init()
 {
   Element::init();
-  if(m_font == nullptr) m_font = base()->default_font();
+  if(m_font == nullptr)
+    m_font = base()->default_font();
 }
 
 void Label::upload_buffer(char* buffer_data_ptr)
-{ m_n_glyphs = text_write_buffer(buffer_data_ptr + Element::c_buffer_size + m_buffer_offset, m_font->glyphs, m_text, m_text_orig); }
+{
+  m_n_glyphs = text_write_buffer(buffer_data_ptr + Element::c_buffer_size + m_buffer_offset, m_font->glyphs, m_text, m_text_orig);
+}
 
 void Label::arrange()
 {
@@ -82,10 +97,14 @@ void Label::arrange()
 }
 
 void Label::record_render_commands(RenderCommands &rc)
-{ text_render(rc, m_buffer_offset, m_n_glyphs, m_font->set_index); }
+{
+  text_render(rc, m_buffer_offset, m_n_glyphs, m_font->set_index);
+}
 
 Extent Label::get_min_dimensions()
-{ return m_font->glyphs.compute_text_size(m_text).extent(); }
+{
+  return m_font->glyphs.compute_text_size(m_text).extent();
+}
 
 void Grid::init()
 {
@@ -95,7 +114,8 @@ void Grid::init()
 
 Extent Grid::get_min_dimensions()
 {
-  if(!min_dimensions_computed()) compute_min_dimensions();
+  if(!min_dimensions_computed())
+    compute_min_dimensions();
 
   m_min_width = std::accumulate(m_min_col_width.begin(), m_min_col_width.end(), 0.0f);
   m_min_height = std::accumulate(m_min_row_height.begin(), m_min_row_height.end(), 0.0f);
@@ -105,7 +125,8 @@ Extent Grid::get_min_dimensions()
 
 void Grid::arrange()
 {
-  if(!min_dimensions_computed()) compute_min_dimensions();
+  if(!min_dimensions_computed())
+    compute_min_dimensions();
 
   px_t exceed_w_per_col = (position().w - m_min_width) / float(m_min_col_width.size());
   px_t exceed_h_per_row = (position().h - m_min_height) / float(m_min_row_height.size());
@@ -143,8 +164,10 @@ void Grid::arrange()
     const PositionOptions &po = elem.pos_options;
 
     float x, y, w, h;
-    position_with_positionning(po.horizontal_position, col_x[elem.col], m_min_col_width[elem.col] + exceed_w_per_col, elem.get_min_size().w, x, w);
-    position_with_positionning(po.vertical_position, row_y[elem.row], m_min_row_height[elem.row] + exceed_h_per_row, elem.get_min_size().h, y, h);
+    position_with_positionning(po.horizontal_position, col_x[elem.col] + elem.pos_options.margin,
+                               m_min_col_width[elem.col] + exceed_w_per_col - 2 * elem.pos_options.margin, elem.get_min_size().w, x, w);
+    position_with_positionning(po.vertical_position, row_y[elem.row] + elem.pos_options.margin,
+                               m_min_row_height[elem.row] + exceed_h_per_row - 2 * elem.pos_options.margin, elem.get_min_size().h, y, h);
 
     elem.elem->set_position({x, y, w, h});
 
@@ -166,8 +189,13 @@ void Grid::compute_min_dimensions()
   {
     auto [w, h] = elem.compute_min_size();
 
-    if(m_min_col_width.size() <= elem.col) m_min_col_width.resize(elem.col + 1);
-    if(m_min_row_height.size() <= elem.row) m_min_row_height.resize(elem.row + 1);
+    w += 2 * elem.pos_options.margin;
+    h += 2 * elem.pos_options.margin;
+
+    if(m_min_col_width.size() <= elem.col)
+      m_min_col_width.resize(elem.col + 1);
+    if(m_min_row_height.size() <= elem.row)
+      m_min_row_height.resize(elem.row + 1);
 
     m_min_col_width[elem.col] = std::min(m_min_col_width[elem.col], w);
     m_min_row_height[elem.row] = std::min(m_min_row_height[elem.row], h);

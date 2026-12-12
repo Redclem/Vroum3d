@@ -47,7 +47,9 @@ class Image : public Element {
   Math::vec2 m_texture_offset, m_texture_extent;
 
   struct RenderData
-  { std::array<TexturedPoint, 4> points; };
+  {
+    std::array<TexturedPoint, 4> points;
+  };
 
   Base::texture_ptr_t m_texture;
 
@@ -118,6 +120,8 @@ public:
     };
     Positionning horizontal_position : 2 = Positionning::Fill;
     Positionning vertical_position : 2 = Positionning::Fill;
+
+    px_t margin = 0;
 
     PositionOptions() {}
   };

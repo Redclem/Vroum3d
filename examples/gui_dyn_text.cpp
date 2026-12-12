@@ -26,6 +26,7 @@ int main(int, char*[])
   b.set_root_elem(&g);
   Grid::PositionOptions opts;
   opts.horizontal_position = opts.vertical_position = Grid::PositionOptions::Positionning::Low;
+  opts.margin = 4;
 
   g.add_element(&l_left, 0, 0, opts);
 
@@ -48,7 +49,8 @@ int main(int, char*[])
       case SDL_EVENT_WINDOW_RESIZED: b.arrange(); break;
       }
     }
-    if(!run) break;
+    if(!run)
+      break;
 
     if(inst.render_done())
     {
