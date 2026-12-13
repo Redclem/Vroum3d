@@ -94,7 +94,7 @@ public:
 
   VkBool32 depth_write_enable() const { return VK_TRUE; }
 
-  VkCompareOp depth_compare_op() const { return VK_COMPARE_OP_LESS; }
+  VkCompareOp depth_compare_op() const { return VK_COMPARE_OP_GREATER_OR_EQUAL; }
 
   VkPipeline base_pipeline_handle() const { return VK_NULL_HANDLE; }
 
