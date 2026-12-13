@@ -33,12 +33,12 @@ struct GuiPipelineInfo : public RenderPipelineInformation
 
   std::array<VkPipelineColorBlendAttachmentState, 1> blend_attachment_states() const
   {
-    VkPipelineColorBlendAttachmentState cbas = {VK_FALSE,
-                                                VK_BLEND_FACTOR_ONE,
-                                                VK_BLEND_FACTOR_ZERO,
+    VkPipelineColorBlendAttachmentState cbas = {VK_TRUE,
+                                                VK_BLEND_FACTOR_SRC_ALPHA,
+                                                VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
                                                 VK_BLEND_OP_ADD,
                                                 VK_BLEND_FACTOR_ONE,
-                                                VK_BLEND_FACTOR_ZERO,
+                                                VK_BLEND_FACTOR_ONE,
                                                 VK_BLEND_OP_ADD,
                                                 VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
 
@@ -69,20 +69,6 @@ struct TextPipeInfo : public GuiPipelineInfo
   auto get_primitive_topology() const { return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; }
 
   VkBool32 get_primitive_restart_enable() const { return VK_TRUE; }
-
-  std::array<VkPipelineColorBlendAttachmentState, 1> blend_attachment_states() const
-  {
-    VkPipelineColorBlendAttachmentState cbas = {VK_TRUE,
-                                                VK_BLEND_FACTOR_SRC_ALPHA,
-                                                VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-                                                VK_BLEND_OP_ADD,
-                                                VK_BLEND_FACTOR_ONE,
-                                                VK_BLEND_FACTOR_ONE,
-                                                VK_BLEND_OP_ADD,
-                                                VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
-
-    return {cbas};
-  }
 };
 
 Base::Base(DisplayInstance &inst, PipelineResource &pr) :
@@ -150,6 +136,14 @@ void Base::init()
     }
     m_buffer_size += buf_size;
   }
+
+  m_highlight_buffer_ofs = m_buffer_size;
+  VkDeviceSize hl_size = sizeof(Element::RectRenderData);
+  if(hl_size & c_element_buffer_alignment_mask)
+  {
+    hl_size = (hl_size + c_element_buffer_alignment_mask) & ~c_element_buffer_alignment_mask;
+  }
+  m_buffer_size += hl_size;
 
   buffer_upl_size += m_buffer_size;
 
@@ -228,6 +222,12 @@ void Base::build_render_buffer()
   char* data_ptr = m_mapped_buffer_ptr + buffer_ofs;
 
   for(auto elem = m_first_element; elem; elem = elem->next_element()) { elem->upload_buffer(data_ptr); }
+
+  if(m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f)
+  {
+    Element::rect_write_buffer(data_ptr + m_highlight_buffer_ofs, m_hovered_elem->position());
+    Element::rect_render(m_render_commands, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
+  }
 
   auto cmd_buf = m_cmd_bufs[instance()->next_frame()];
 
@@ -337,6 +337,81 @@ void Base::render()
   build_render_buffer();
 
   instance()->submit_render_present(m_cmd_bufs[instance()->next_frame()]);
+}
+
+void Base::update_hovered_element(Point pos)
+{
+  Element* hit = m_root_elem ? m_root_elem->hit_test(pos) : nullptr;
+  if(hit == m_hovered_elem)
+    return;
+
+  if(m_hovered_elem)
+    m_hovered_elem->on_event(Event{Event::LoseFocus{}});
+  m_hovered_elem = hit;
+  if(m_hovered_elem)
+    m_hovered_elem->on_event(Event{Event::AcquireFocus{}});
+}
+
+bool Base::handle_event(const SDL_Event &ev)
+{
+  switch(ev.type)
+  {
+  case SDL_EVENT_WINDOW_RESIZED:
+    arrange();
+    return false;
+
+  case SDL_EVENT_MOUSE_MOTION:
+  {
+    Point pos{ev.motion.x, ev.motion.y};
+    update_hovered_element(pos);
+    Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
+    if(target)
+      return target->on_event(Event{Event::MouseMove{pos, {ev.motion.xrel, ev.motion.yrel}}});
+    return false;
+  }
+
+  case SDL_EVENT_MOUSE_BUTTON_DOWN:
+  {
+    Point pos{ev.button.x, ev.button.y};
+    update_hovered_element(pos);
+    m_active_elem = m_hovered_elem;
+    if(m_active_elem)
+      return m_active_elem->on_event(Event{Event::MouseButton{pos, ev.button.button, true, ev.button.clicks}});
+    return false;
+  }
+
+  case SDL_EVENT_MOUSE_BUTTON_UP:
+  {
+    Point pos{ev.button.x, ev.button.y};
+    Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
+    bool handled = false;
+    if(target)
+      handled = target->on_event(Event{Event::MouseButton{pos, ev.button.button, false, ev.button.clicks}});
+    m_active_elem = nullptr;
+    update_hovered_element(pos);
+    return handled;
+  }
+
+  case SDL_EVENT_MOUSE_WHEEL:
+  {
+    Point pos{ev.wheel.mouse_x, ev.wheel.mouse_y};
+    update_hovered_element(pos);
+    if(m_hovered_elem)
+      return m_hovered_elem->on_event(Event{Event::Scroll{pos, {ev.wheel.x, ev.wheel.y}}});
+    return false;
+  }
+
+  case SDL_EVENT_KEY_DOWN:
+  case SDL_EVENT_KEY_UP:
+  {
+    Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
+    if(target)
+      return target->on_event(Event{Event::Key{ev.key.key, ev.key.mod, ev.type == SDL_EVENT_KEY_DOWN}});
+    return false;
+  }
+
+  default: return false;
+  }
 }
 
 void Base::create_descriptor_set()

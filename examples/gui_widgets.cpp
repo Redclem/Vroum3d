@@ -18,7 +18,7 @@ int main(int, char*[])
   Base b(inst, pr);
   b.set_default_font("fonts/font.ttf");
 
-  Button btn(&b, "Start", 3, 4, {0.25f, 0.45f, 0.85f, 1.0f});
+  Button btn(&b, 32, "Pause Bars", 3, 4, {0.25f, 0.45f, 0.85f, 1.0f});
   btn.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
 
   ProgressBar hp_bar(&b, 64, "HP 100 / 100", 1.0f, ProgressBar::FillDirection::LeftToRight, 2, 4);
@@ -28,6 +28,12 @@ int main(int, char*[])
   ProgressBar stamina_bar(&b, 64, "Stamina", 0.75f, ProgressBar::FillDirection::RightToLeft, 2, 4);
   stamina_bar.set_fill_color({0.2f, 0.8f, 0.35f, 1.0f});
   stamina_bar.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
+
+  bool paused = false;
+  btn.set_on_click([&]() {
+    paused = !paused;
+    btn.set_text(paused ? "Resume Bars" : "Pause Bars");
+  });
 
   Grid g(&b);
   b.set_root_elem(&g);
@@ -48,23 +54,27 @@ int main(int, char*[])
     SDL_Event evnt;
     while(SDL_PollEvent(&evnt))
     {
-      switch(evnt.type)
+      if(evnt.type == SDL_EVENT_QUIT)
       {
-      case SDL_EVENT_QUIT: run = false; break;
-      case SDL_EVENT_WINDOW_RESIZED: b.arrange(); break;
+        run = false;
+        break;
       }
+      b.handle_event(evnt);
     }
     if(!run)
       break;
 
     if(inst.render_done())
     {
-      float t = 0.5f + 0.5f * std::sin(float(frame) * 0.0003f);
-      hp_bar.set_value(t);
-      hp_bar.set_text(std::format("HP {} / 100", int(t * 100.0f)));
-      stamina_bar.set_value(1.0f - t);
+      if(!paused)
+      {
+        float t = 0.5f + 0.5f * std::sin(float(frame) * 0.0003f);
+        hp_bar.set_value(t);
+        hp_bar.set_text(std::format("HP {} / 100", int(t * 100.0f)));
+        stamina_bar.set_value(1.0f - t);
+        ++frame;
+      }
       b.render();
-      ++frame;
     }
   }
 

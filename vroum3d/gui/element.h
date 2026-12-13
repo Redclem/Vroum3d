@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <vector>
 #include <vulkan/vulkan.h>
@@ -175,6 +176,7 @@ public:
   virtual Extent get_min_dimensions() override;
   virtual void arrange() override;
   virtual void record_render_commands(RenderCommands &) override;
+  virtual Element* hit_test(Point p) override;
 
   void compute_min_dimensions();
 
@@ -211,6 +213,7 @@ public:
   virtual Extent get_min_dimensions() override;
   virtual void arrange() override;
   virtual void record_render_commands(RenderCommands &rc) override;
+  virtual Element* hit_test(Point p) override;
 
 private:
   Element* m_contained_element;
@@ -222,12 +225,12 @@ public:
   template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
   Button(Base* base, T &&text, px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
     Frame(base, border, margin), m_label(base, std::forward<T>(text)), m_bg_color(bg_color)
-  {}
+  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f}); }
 
   template<typename T = const char*>
   Button(Base* base, std::uint32_t max_glyphs, T &&text = "", px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
     Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(text)), m_bg_color(bg_color)
-  {}
+  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f}); }
 
   static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + sizeof(RectRenderData);
 
@@ -238,6 +241,12 @@ public:
   virtual Extent get_min_dimensions() override;
   virtual void arrange() override;
   virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual bool is_interactive() const override { return true; }
+
+  virtual bool on_event(const Event &ev) override;
+
+  void set_on_click(std::function<void()> cb) { m_on_click = std::move(cb); }
 
   virtual void on_layout_change() override
   {
@@ -264,6 +273,8 @@ public:
 private:
   Label m_label;
   Math::vec4 m_bg_color;
+  std::function<void()> m_on_click;
+  bool m_pressed = false;
 };
 
 /** Framed progress/status bar (e.g. health or stamina) with variable fill, direction, and centered label. */

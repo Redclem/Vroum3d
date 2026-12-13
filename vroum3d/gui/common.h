@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <variant>
 #include <vector>
 #include <vulkan/vulkan.h>
 
@@ -113,6 +114,55 @@ struct Rect : Point,
 
   // Export triangle points in order : {up right, up left, down left, down right}
   rect_points_t rect_points() const { return {{{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}}; }
+
+  constexpr bool contains(Point p) const { return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h; }
+};
+
+struct Event
+{
+  struct AcquireFocus
+  {};
+
+  struct LoseFocus
+  {};
+
+  struct MouseMove
+  {
+    Point pos;
+    Point delta;
+  };
+
+  struct MouseButton
+  {
+    Point pos;
+    std::uint8_t button = 0;
+    bool pressed = false;
+    std::uint8_t clicks = 0;
+  };
+
+  struct Scroll
+  {
+    Point pos;
+    Vroum3d::Math::vec2 delta;
+  };
+
+  struct Key
+  {
+    std::uint32_t keycode = 0;
+    std::uint16_t mod = 0;
+    bool pressed = false;
+  };
+
+  using data_t = std::variant<AcquireFocus, LoseFocus, MouseMove, MouseButton, Scroll, Key>;
+  data_t data;
+
+  template<typename T>
+  bool is() const
+  { return std::holds_alternative<T>(data); }
+
+  template<typename T>
+  const T* as() const
+  { return std::get_if<T>(&data); }
 };
 
 struct RenderCommands

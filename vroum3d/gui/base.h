@@ -9,6 +9,7 @@
 #include "common.h"
 #include "font.h"
 
+#include <SDL3/SDL_events.h>
 #include <map>
 #include <string_view>
 #include <vulkan/vulkan_core.h>
@@ -27,6 +28,7 @@ protected:
   VkDeviceSize m_buffer_offset;
   Element* m_next_element;
   Element* m_parent_element = nullptr; // Parent element, i.e. the element managing this element's position
+  Math::vec4 m_highlight_color = {0.0f, 0.0f, 0.0f, 0.0f};
 
 public:
   auto next_element() const { return m_next_element; }
@@ -247,6 +249,19 @@ public:
     if(m_parent_element)
       m_parent_element->on_layout_change();
   }
+
+  const Math::vec4 &highlight_color() const { return m_highlight_color; }
+
+  void set_highlight_color(const Math::vec4 &c) { m_highlight_color = c; }
+
+  virtual bool is_interactive() const { return false; }
+
+  virtual Element* hit_test(Point p) { return (is_interactive() && m_position.contains(p)) ? this : nullptr; }
+
+  virtual bool on_event(const Event &) { return false; }
+
+  bool is_hovered() const;
+  bool is_active() const;
 };
 
 using namespace Core;
@@ -286,6 +301,8 @@ private:
   using font_container_t = std::map<std::string, FontAtlas>;
 
   Element *m_root_elem = nullptr, *m_first_element = nullptr;
+  Element *m_hovered_elem = nullptr, *m_active_elem = nullptr;
+  VkDeviceSize m_highlight_buffer_ofs = 0;
 
   DisplayInstance* m_instance;
   PipelineResource* m_pipe_res;
@@ -371,7 +388,14 @@ public:
 
   void render();
 
+  Element* hovered_elem() const { return m_hovered_elem; }
+
+  Element* active_elem() const { return m_active_elem; }
+
+  bool handle_event(const SDL_Event &ev);
+
 private:
+  void update_hovered_element(Point pos);
   struct StbiDeleter
   {
     void operator()(unsigned char* ptr) { stbi_image_free(ptr); }

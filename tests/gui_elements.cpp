@@ -39,5 +39,23 @@ int main(int, char*[])
   check(rc.texts.size() == 1);
   check(rc.texts[0].vertex_buffer_ofs == 256 && rc.texts[0].n_index == 14 && rc.texts[0].texture_id == 2 && rc.texts[0].color == white);
 
+  // Rect::contains checks bounds inclusively
+  Rect r{10.0f, 20.0f, 100.0f, 50.0f};
+  check(r.contains({10.0f, 20.0f}));
+  check(r.contains({110.0f, 70.0f}));
+  check(r.contains({50.0f, 40.0f}));
+  check(!r.contains({9.9f, 40.0f}));
+  check(!r.contains({50.0f, 70.1f}));
+
+  // Event variant helpers
+  Event ev_mb{Event::MouseButton{{25.0f, 35.0f}, 1, true, 1}};
+  check(ev_mb.is<Event::MouseButton>());
+  check(!ev_mb.is<Event::AcquireFocus>());
+  const auto* mb = ev_mb.as<Event::MouseButton>();
+  check(mb != nullptr && mb->pos.x == 25.0f && mb->pos.y == 35.0f && mb->button == 1 && mb->pressed && mb->clicks == 1);
+
+  Event ev_focus{Event::AcquireFocus{}};
+  check(ev_focus.is<Event::AcquireFocus>());
+
   return 0;
 }

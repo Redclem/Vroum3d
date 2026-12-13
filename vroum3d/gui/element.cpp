@@ -4,6 +4,7 @@
 #include "base.h"
 #include "common.h"
 
+#include <SDL3/SDL_mouse.h>
 #include <algorithm>
 #include <cassert>
 #include <numeric>
@@ -17,6 +18,16 @@ void Element::init()
 }
 
 void Element::arrange() {}
+
+bool Element::is_hovered() const
+{
+  return m_base && m_base->hovered_elem() == this;
+}
+
+bool Element::is_active() const
+{
+  return m_base && m_base->active_elem() == this;
+}
 
 void Frame::init()
 {
@@ -181,6 +192,16 @@ void Grid::record_render_commands(RenderCommands &rc)
   for(auto &elem: m_grid_elements) elem.elem->record_render_commands(rc);
 }
 
+Element* Grid::hit_test(Point p)
+{
+  for(auto it = m_grid_elements.rbegin(); it != m_grid_elements.rend(); ++it)
+  {
+    if(Element* hit = it->elem->hit_test(p))
+      return hit;
+  }
+  return nullptr;
+}
+
 void Grid::compute_min_dimensions()
 {
   m_min_col_width.clear();
@@ -231,6 +252,11 @@ void FramedElement::arrange()
   m_contained_element->arrange();
 }
 
+Element* FramedElement::hit_test(Point p)
+{
+  return m_contained_element ? m_contained_element->hit_test(p) : nullptr;
+}
+
 void Button::init()
 {
   Frame::init();
@@ -263,6 +289,31 @@ void Button::record_render_commands(RenderCommands &rc)
   rect_render(rc, m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size, m_bg_color);
   Frame::record_render_commands(rc);
   m_label.record_render_commands(rc);
+}
+
+bool Button::on_event(const Event &ev)
+{
+  if(const auto* mb = ev.as<Event::MouseButton>())
+  {
+    if(mb->button == SDL_BUTTON_LEFT)
+    {
+      if(mb->pressed)
+      {
+        m_pressed = true;
+        return true;
+      }
+      bool was_pressed = m_pressed;
+      m_pressed = false;
+      if(was_pressed && position().contains(mb->pos) && m_on_click)
+        m_on_click();
+      return true;
+    }
+  }
+  else if(ev.is<Event::LoseFocus>())
+  {
+    m_pressed = false;
+  }
+  return false;
 }
 
 void ProgressBar::init()
