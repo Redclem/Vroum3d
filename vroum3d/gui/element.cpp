@@ -4,6 +4,7 @@
 #include "base.h"
 #include "common.h"
 
+#include <SDL3/SDL_keycode.h>
 #include <SDL3/SDL_mouse.h>
 #include <algorithm>
 #include <cassert>
@@ -27,6 +28,11 @@ bool Element::is_hovered() const
 bool Element::is_active() const
 {
   return m_base && m_base->active_elem() == this;
+}
+
+bool Element::is_text_focused() const
+{
+  return m_base && m_base->text_focus_elem() == this;
 }
 
 void Frame::init()
@@ -382,4 +388,474 @@ void ProgressBar::record_render_commands(RenderCommands &rc)
     rect_render(rc, base_ofs + sizeof(RectRenderData), m_fill_color);
   Frame::record_render_commands(rc);
   m_label.record_render_commands(rc);
+}
+
+Slider::Slider(Base* base, float min_val, float max_val, float value, Orientation orientation, px_t border, px_t margin) :
+  Frame(base, border, margin), m_min(min_val), m_max(max_val), m_value(value), m_orientation(orientation)
+{
+  set_range(min_val, max_val);
+  set_highlight_color({1.0f, 1.0f, 1.0f, 0.15f});
+}
+
+void Slider::set_value(float v)
+{
+  m_value = std::clamp(v, m_min, m_max);
+}
+
+void Slider::set_range(float min_val, float max_val)
+{
+  if(min_val > max_val)
+    std::swap(min_val, max_val);
+  m_min = min_val;
+  m_max = max_val;
+  m_value = std::clamp(m_value, m_min, m_max);
+}
+
+float Slider::normalized_value() const
+{
+  if(m_max <= m_min)
+    return 0.0f;
+  return std::clamp((m_value - m_min) / (m_max - m_min), 0.0f, 1.0f);
+}
+
+void Slider::update_from_point(Point p)
+{
+  Rect inner = Rect(position()).shrink(margin() + border());
+  float t = 0.0f;
+
+  if(m_orientation == Orientation::Horizontal)
+  {
+    px_t tw = std::min(m_thumb_size, inner.w);
+    px_t span = inner.w - tw;
+    if(span > 0.0f)
+      t = (p.x - (inner.x + tw * 0.5f)) / span;
+    else if(inner.w > 0.0f)
+      t = (p.x - inner.x) / inner.w;
+  }
+  else
+  {
+    px_t th = std::min(m_thumb_size, inner.h);
+    px_t span = inner.h - th;
+    if(span > 0.0f)
+      t = ((inner.y + inner.h - th * 0.5f) - p.y) / span;
+    else if(inner.h > 0.0f)
+      t = ((inner.y + inner.h) - p.y) / inner.h;
+  }
+
+  t = std::clamp(t, 0.0f, 1.0f);
+  float new_val = m_min + t * (m_max - m_min);
+  if(new_val != m_value)
+  {
+    m_value = new_val;
+    if(m_on_change)
+      m_on_change(m_value);
+  }
+}
+
+void Slider::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  rect_write_buffer(base_ptr, Rect(position()).shrink(margin()));
+
+  Rect inner = Rect(position()).shrink(margin() + border());
+  float t = normalized_value();
+
+  Rect fill_rect = inner;
+  Rect thumb_rect = inner;
+
+  if(m_orientation == Orientation::Horizontal)
+  {
+    px_t tw = std::min(m_thumb_size, inner.w);
+    px_t span = inner.w - tw;
+    px_t thumb_x = inner.x + span * t;
+
+    fill_rect.w = (thumb_x + tw * 0.5f) - inner.x;
+    thumb_rect.x = thumb_x;
+    thumb_rect.w = tw;
+  }
+  else
+  {
+    px_t th = std::min(m_thumb_size, inner.h);
+    px_t span = inner.h - th;
+    px_t thumb_y = inner.y + span * (1.0f - t);
+
+    fill_rect.y = thumb_y + th * 0.5f;
+    fill_rect.h = (inner.y + inner.h) - fill_rect.y;
+    thumb_rect.y = thumb_y;
+    thumb_rect.h = th;
+  }
+
+  rect_write_buffer(base_ptr + sizeof(RectRenderData), fill_rect);
+  rect_write_buffer(base_ptr + 2 * sizeof(RectRenderData), thumb_rect);
+}
+
+Extent Slider::get_min_dimensions()
+{
+  auto bord_marg = border() + margin();
+  if(m_orientation == Orientation::Horizontal)
+    return {2.0f * bord_marg + 40.0f, 2.0f * bord_marg + 16.0f};
+  return {2.0f * bord_marg + 16.0f, 2.0f * bord_marg + 40.0f};
+}
+
+void Slider::record_render_commands(RenderCommands &rc)
+{
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_bg_color);
+  if(normalized_value() > 0.0f)
+    rect_render(rc, base_ofs + sizeof(RectRenderData), m_fill_color);
+  rect_render(rc, base_ofs + 2 * sizeof(RectRenderData), m_thumb_color);
+  Frame::record_render_commands(rc);
+}
+
+bool Slider::on_event(const Event &ev)
+{
+  if(const auto* mb = ev.as<Event::MouseButton>())
+  {
+    if(mb->button == SDL_BUTTON_LEFT)
+    {
+      if(mb->pressed)
+      {
+        m_dragging = true;
+        update_from_point(mb->pos);
+      }
+      else
+      {
+        m_dragging = false;
+      }
+      return true;
+    }
+  }
+  else if(const auto* mm = ev.as<Event::MouseMove>())
+  {
+    if(m_dragging)
+    {
+      update_from_point(mm->pos);
+      return true;
+    }
+  }
+  else if(const auto* sc = ev.as<Event::Scroll>())
+  {
+    if(m_max > m_min && sc->delta.y != 0.0f)
+    {
+      float step = 0.05f * (m_max - m_min) * sc->delta.y;
+      float new_val = std::clamp(m_value + step, m_min, m_max);
+      if(new_val != m_value)
+      {
+        m_value = new_val;
+        if(m_on_change)
+          m_on_change(m_value);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+void LabeledSlider::init()
+{
+  Slider::init();
+  m_label.init();
+  m_label.set_parent_element(this);
+}
+
+Extent LabeledSlider::get_min_dimensions()
+{
+  Extent slider_min = Slider::get_min_dimensions();
+  Extent inner = m_label.get_min_dimensions();
+  auto bord_marg = border() + margin();
+  return {std::max(slider_min.w, inner.w + 2.0f * bord_marg), std::max(slider_min.h, inner.h + 2.0f * bord_marg)};
+}
+
+void LabeledSlider::arrange()
+{
+  auto bord_marg = border() + margin();
+  m_label.set_position({position().x + bord_marg, position().y + bord_marg, position().w - 2.0f * bord_marg, position().h - 2.0f * bord_marg});
+  m_label.arrange();
+}
+
+void LabeledSlider::record_render_commands(RenderCommands &rc)
+{
+  Slider::record_render_commands(rc);
+  m_label.record_render_commands(rc);
+}
+
+Checkbox::Checkbox(Base* base, bool checked, px_t border, px_t margin) : Frame(base, border, margin), m_checked(checked)
+{
+  set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f});
+}
+
+void Checkbox::set_checked(bool c)
+{
+  m_checked = c;
+}
+
+void Checkbox::toggle()
+{
+  m_checked = !m_checked;
+  if(m_on_change)
+    m_on_change(m_checked);
+}
+
+void Checkbox::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  rect_write_buffer(base_ptr, Rect(position()).shrink(margin()));
+  rect_write_buffer(base_ptr + sizeof(RectRenderData), Rect(position()).shrink(margin() + border() + m_check_padding));
+}
+
+Extent Checkbox::get_min_dimensions()
+{
+  auto bord_marg = border() + margin();
+  return {2.0f * bord_marg + 16.0f, 2.0f * bord_marg + 16.0f};
+}
+
+void Checkbox::arrange()
+{
+  px_t side = std::min(m_position.w, m_position.h);
+  m_position.x += (m_position.w - side) * 0.5f;
+  m_position.y += (m_position.h - side) * 0.5f;
+  m_position.w = side;
+  m_position.h = side;
+}
+
+void Checkbox::record_render_commands(RenderCommands &rc)
+{
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_bg_color);
+  if(m_checked)
+    rect_render(rc, base_ofs + sizeof(RectRenderData), m_check_color);
+  Frame::record_render_commands(rc);
+}
+
+bool Checkbox::on_event(const Event &ev)
+{
+  if(const auto* mb = ev.as<Event::MouseButton>())
+  {
+    if(mb->button == SDL_BUTTON_LEFT)
+    {
+      if(mb->pressed)
+      {
+        m_pressed = true;
+        return true;
+      }
+      bool was_pressed = m_pressed;
+      m_pressed = false;
+      if(was_pressed && position().contains(mb->pos))
+        toggle();
+      return true;
+    }
+  }
+  else if(ev.is<Event::LoseFocus>())
+  {
+    m_pressed = false;
+  }
+  return false;
+}
+
+void TextEntry::init()
+{
+  Frame::init();
+  if(m_font == nullptr)
+    m_font = base()->default_font();
+}
+
+std::size_t TextEntry::prev_utf8_pos(std::size_t pos) const
+{
+  if(pos == 0)
+    return 0;
+  --pos;
+  while(pos > 0 && (static_cast<unsigned char>(m_text[pos]) & 0xC0) == 0x80) --pos;
+  return pos;
+}
+
+std::size_t TextEntry::next_utf8_pos(std::size_t pos) const
+{
+  if(pos >= m_text.size())
+    return m_text.size();
+  ++pos;
+  while(pos < m_text.size() && (static_cast<unsigned char>(m_text[pos]) & 0xC0) == 0x80) ++pos;
+  return pos;
+}
+
+float TextEntry::cursor_advance() const
+{
+  if(!m_font || m_cursor_pos == 0)
+    return 0.0f;
+  float adv = 0.0f;
+  m_font->glyphs.iterate_unicode_points(std::string_view(m_text).substr(0, m_cursor_pos), [&](char32_t cp) {
+    if(auto it = m_font->glyphs.find(cp); it != m_font->glyphs.end())
+      adv += it->second.adv;
+  });
+  return adv;
+}
+
+void TextEntry::update_cursor_from_x(px_t x)
+{
+  if(!m_font)
+  {
+    m_cursor_pos = m_text.size();
+    return;
+  }
+  float rel_x = x - m_text_orig.x;
+  if(rel_x <= 0.0f)
+  {
+    m_cursor_pos = 0;
+    return;
+  }
+
+  float adv = 0.0f;
+  std::size_t pos = 0;
+  while(pos < m_text.size())
+  {
+    std::size_t next = next_utf8_pos(pos);
+    float glyph_adv = 0.0f;
+    m_font->glyphs.iterate_unicode_points(std::string_view(m_text).substr(pos, next - pos), [&](char32_t cp) {
+      if(auto it = m_font->glyphs.find(cp); it != m_font->glyphs.end())
+        glyph_adv += it->second.adv;
+    });
+    if(rel_x < adv + glyph_adv * 0.5f)
+    {
+      m_cursor_pos = pos;
+      return;
+    }
+    adv += glyph_adv;
+    pos = next;
+  }
+  m_cursor_pos = m_text.size();
+}
+
+void TextEntry::arrange()
+{
+  if(!m_font)
+    return;
+
+  Rect inner = Rect(position()).shrink(margin() + border());
+  Rect bbox = m_font->glyphs.compute_text_size(m_text);
+  m_text_h = bbox.h;
+
+  float orig_x = (m_align == TextAlign::Centered) ? (inner.x + inner.w * 0.5f - bbox.w * 0.5f - bbox.x) : (inner.x + m_text_padding - bbox.x);
+  float orig_y = inner.y + inner.h * 0.5f - bbox.h * 0.5f - bbox.y;
+  m_text_orig = {orig_x, orig_y};
+}
+
+Extent TextEntry::get_min_dimensions()
+{
+  auto bord_marg = border() + margin();
+  px_t h = 24.0f;
+  if(m_font)
+    h = std::max(h, m_font->glyphs.compute_text_size("Mg").h + 2.0f * m_text_padding);
+  return {2.0f * bord_marg + 120.0f, 2.0f * bord_marg + h};
+}
+
+void TextEntry::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  rect_write_buffer(base_ptr, Rect(position()).shrink(margin()));
+
+  Rect inner = Rect(position()).shrink(margin() + border());
+  px_t cursor_h = std::min(inner.h - 4.0f, std::max(m_text_h, inner.h * 0.65f));
+  if(cursor_h < 0.0f)
+    cursor_h = 0.0f;
+  px_t cursor_x = m_text_orig.x + cursor_advance();
+  px_t cursor_y = inner.y + (inner.h - cursor_h) * 0.5f;
+  rect_write_buffer(base_ptr + sizeof(RectRenderData), Rect{cursor_x, cursor_y, 2.0f, cursor_h});
+
+  if(m_font)
+    m_n_glyphs = text_write_buffer(base_ptr + 2 * sizeof(RectRenderData), m_font->glyphs, m_text, m_text_orig);
+  else
+    m_n_glyphs = 0;
+}
+
+void TextEntry::record_render_commands(RenderCommands &rc)
+{
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_bg_color);
+  if(is_text_focused())
+    rect_render(rc, base_ofs + sizeof(RectRenderData), m_cursor_color);
+  Frame::record_render_commands(rc);
+  if(m_font)
+    text_render(rc, base_ofs + 2 * sizeof(RectRenderData), m_n_glyphs, m_font->set_index, m_text_color);
+}
+
+bool TextEntry::on_event(const Event &ev)
+{
+  if(const auto* ti = ev.as<Event::TextInput>())
+  {
+    if(m_font && m_font->glyphs.glyph_count(m_text) + m_font->glyphs.glyph_count(ti->text) <= m_max_glyphs)
+    {
+      m_text.insert(m_cursor_pos, ti->text);
+      m_cursor_pos += ti->text.size();
+      arrange();
+      if(m_on_change)
+        m_on_change(m_text);
+    }
+    return true;
+  }
+  else if(const auto* key = ev.as<Event::Key>())
+  {
+    if(!key->pressed)
+      return false;
+
+    switch(key->keycode)
+    {
+    case SDLK_BACKSPACE:
+      if(m_cursor_pos > 0)
+      {
+        std::size_t prev = prev_utf8_pos(m_cursor_pos);
+        m_text.erase(prev, m_cursor_pos - prev);
+        m_cursor_pos = prev;
+        arrange();
+        if(m_on_change)
+          m_on_change(m_text);
+      }
+      return true;
+    case SDLK_DELETE:
+      if(m_cursor_pos < m_text.size())
+      {
+        std::size_t next = next_utf8_pos(m_cursor_pos);
+        m_text.erase(m_cursor_pos, next - m_cursor_pos);
+        arrange();
+        if(m_on_change)
+          m_on_change(m_text);
+      }
+      return true;
+    case SDLK_LEFT:
+      m_cursor_pos = prev_utf8_pos(m_cursor_pos);
+      return true;
+    case SDLK_RIGHT:
+      m_cursor_pos = next_utf8_pos(m_cursor_pos);
+      return true;
+    case SDLK_HOME:
+      m_cursor_pos = 0;
+      return true;
+    case SDLK_END:
+      m_cursor_pos = m_text.size();
+      return true;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+      if(m_on_submit)
+        m_on_submit(m_text);
+      return true;
+    case SDLK_ESCAPE:
+      if(m_base)
+        m_base->clear_text_focus();
+      return true;
+    default: return false;
+    }
+  }
+  else if(const auto* mb = ev.as<Event::MouseButton>())
+  {
+    if(mb->button == SDL_BUTTON_LEFT && mb->pressed)
+    {
+      update_cursor_from_x(mb->pos.x);
+      return true;
+    }
+  }
+  return false;
 }

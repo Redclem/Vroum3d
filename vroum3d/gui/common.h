@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 #include <variant>
 #include <vector>
 #include <vulkan/vulkan.h>
@@ -153,7 +154,16 @@ struct Event
     bool pressed = false;
   };
 
-  using data_t = std::variant<AcquireFocus, LoseFocus, MouseMove, MouseButton, Scroll, Key>;
+  struct AcquireTextFocus
+  {};
+
+  struct LoseTextFocus
+  {};
+
+  struct TextInput
+  { std::string_view text; };
+
+  using data_t = std::variant<AcquireFocus, LoseFocus, MouseMove, MouseButton, Scroll, Key, AcquireTextFocus, LoseTextFocus, TextInput>;
   data_t data;
 
   template<typename T>

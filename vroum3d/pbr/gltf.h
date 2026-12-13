@@ -1,0 +1,504 @@
+#ifndef VROUM3D_PBR_VROUM3D_PBR_GLTF_LOADER_HPP_INCLUDED
+#define VROUM3D_PBR_VROUM3D_PBR_GLTF_LOADER_HPP_INCLUDED
+
+#include "geometry_processor.h"
+#include "geometry_types.hpp"
+#include "gltf_pipeline.hpp"
+#include "math/vec.hpp"
+#include "perspective_camera.hpp"
+#include "raytracing/acceleration_structure.h"
+#include "utility.h"
+#include "volk_wrapper.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <memory>
+#include <stb_image.h>
+#include <stdexcept>
+#include <string>
+#include <tiny_gltf_v3.h>
+#include <type_traits>
+#include <variant>
+#include <vector>
+#include <vroum3d.h>
+#include <vulkan/vulkan_core.h>
+
+
+namespace Vroum3d::Pbr
+{
+
+#include <ktx.h>
+#include <ktxvulkan.h>
+
+class GltfLoader : public NonCopyable {
+
+public:
+  using vec3 = Vroum3d::Math::vec3;
+  using vec4 = Vroum3d::Math::vec4;
+  using vec2 = Vroum3d::Math::vec2;
+  using mat3 = Vroum3d::Math::mat3;
+  using mat4 = Vroum3d::Math::mat4;
+
+  using AABB = ::AABB;
+
+  using Vertex = GltfPipeline::Vertex;
+
+  // Used to interpolate props in ray tracing
+  using VertexAttributes = ::VertexAttributes;
+
+  using index_t = GltfPipeline::index_t;
+
+  using dmat4 = Math::mat<double, 4>;
+  using dmat3 = Math::mat<double, 3>;
+
+  struct Image
+  {
+    struct StbDel
+    {
+      void operator()(stbi_uc* ptr) const { stbi_image_free(ptr); }
+    };
+
+    struct KtxDel
+    {
+      void operator()(ktxTexture* ptr) const { ktxTexture_Destroy(ptr); }
+    };
+
+    using KtxPtr = std::unique_ptr<ktxTexture, KtxDel>;
+
+    struct StbImage
+    {
+      std::unique_ptr<stbi_uc, StbDel> data;
+    };
+
+    std::variant<StbImage, KtxPtr> source_image = StbImage{nullptr};
+
+    VkFormat format()
+    {
+      struct GetImageFormat
+      {
+        bool is_srgb;
+
+        VkFormat operator()(const StbImage &) const { return is_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM; }
+
+        VkFormat operator()(const KtxPtr &p) const { return ktxTexture_GetVkFormat(p.get()); }
+      };
+
+      return std::visit(GetImageFormat(use == Use::COLOR), source_image);
+    }
+
+    VkDeviceSize size()
+    {
+      struct GetImageSize
+      {
+        uint32_t w, h;
+
+        VkDeviceSize operator()(const StbImage &) const { return w * h * 4; }
+
+        VkDeviceSize operator()(const KtxPtr &p) const { return ktxTexture_GetDataSizeUncompressed(p.get()); }
+      };
+
+      return std::visit(GetImageSize(w, h), source_image);
+    }
+
+    unsigned char* data_ptr()
+    {
+      struct GetData
+      {
+        unsigned char* operator()(const StbImage &i) const { return i.data.get(); }
+
+        unsigned char* operator()(const KtxPtr &p) const { return ktxTexture_GetData(p.get()); }
+      };
+
+      return std::visit(GetData(), source_image);
+    }
+
+    std::size_t level_ofs(uint32_t level = 0)
+    {
+      struct GetOffset
+      {
+        uint32_t level;
+
+        std::size_t operator()(const StbImage &i) const { return 0; }
+
+        std::size_t operator()(const KtxPtr &p) const
+        {
+          ktx_size_t ofs;
+          check(ktxTexture_GetImageOffset(p.get(), level, 0, 0, &ofs) == KTX_SUCCESS);
+          return ofs;
+        }
+      };
+
+      return std::visit(GetOffset(level), source_image);
+    }
+
+    bool is_ktx() { return std::holds_alternative<KtxPtr>(source_image); }
+
+    VkHandle<VkImage> image;
+    VkHandle<VkImageView> view;
+    Allocator::OwnedMemory mem;
+    uint32_t set_index;
+
+    int w, h;
+    uint32_t miplevels;
+
+    enum class Use
+    {
+      COLOR,
+      METALLIC_ROUGHNESS,
+      NORMAL
+    } use;
+  };
+
+  struct Texture
+  {
+    Image* img;
+    int32_t sampler_idx;
+  };
+
+  struct Material
+  {
+    Texture *mr_tex, *base_color_tex, *normal_tex;
+    float metallic, roughness;
+    Vroum3d::Math::vec4 color;
+
+    enum class AlphaMode : uint32_t
+    {
+      OPAQUE = 0,
+      MASK = 1,
+      BLEND = 2,
+    } alpha_mode;
+    float alpha_cutoff;
+  };
+
+  struct Primitive
+  {
+    VkDeviceSize first_index = 0, first_vertex = 0;
+    uint32_t n_index = 0, n_vertex = 0, material_index = 0, prim_index = 0;
+
+    AABB aabb;
+
+    bool has_normal = false;
+    bool has_uv = false;
+    bool has_tangent = false;
+
+    GeometryProcessor geometry;
+
+    static constexpr auto c_index_type = GltfPipeline::c_index_type;
+  };
+
+  struct Mesh
+  {
+    std::vector<Primitive> primitives;
+    mat4 transform = mat4::identity();
+    mat3 normal_transform = mat3::identity();
+    AABB aabb;
+  };
+
+  struct Sampler
+  {
+    VkHandle<VkSampler> sampler;
+  };
+
+  struct Node
+  {
+    dmat4 matrix;
+    dmat3 normal_matrix;
+  };
+
+  GltfLoader(Instance &instance, bool apply_transforms = true) : m_instance(&instance)
+  {
+    m_process_config.apply_transforms = apply_transforms;
+
+    {
+      VkPhysicalDeviceProperties props;
+
+      vkGetPhysicalDeviceProperties(m_instance->pdev(), &props);
+      m_storage_buffer_alignment_mask = props.limits.minStorageBufferOffsetAlignment - 1;
+    }
+
+    choose_texture_transcode_format();
+  }
+
+  ~GltfLoader() { destroy(); }
+
+  using InstanceData = GltfPipeline::InstanceData;
+
+  using MaterialData = GltfPipeline::MaterialData;
+
+  static constexpr std::size_t c_vertex_size = GltfPipeline::c_vertex_size;
+  static constexpr std::size_t c_index_size = GltfPipeline::c_index_size;
+  static constexpr std::size_t c_instance_size = 128;
+  static constexpr std::size_t c_material_size = sizeof(MaterialData);
+
+  static_assert(sizeof(InstanceData) <= c_instance_size);
+
+  struct CameraInfo
+  {
+    vec3 position{0.0f, 0.0f, 0.0f};
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    float yfov = 0.0f;  // radians; 0 if unspecified/orthographic
+    float znear = 0.0f; // 0 if unspecified
+    float zfar = 0.0f;  // 0 if unspecified
+    bool valid = false;
+
+    PerspectiveCamera to_camera(float aspect = 1.0f) const { return PerspectiveCamera(position, yaw, pitch, yfov, znear, zfar, aspect); }
+  };
+
+  void load_nodes(const tg3_model* model);
+  void load_meshes(const char* file_pth);
+  // Loads only node transforms, KHR_lights_punctual lights, and cameras without processing meshes, materials, or textures.
+  void load_scene_info(const char* file_pth);
+
+  void load_materials(const tg3_model* model);
+  void load_mesh(const tg3_model* model, const tg3_mesh* mesh_ptr, Mesh &mesh);
+  void load_texture(const tg3_texture* texture_ptr);
+  void load_image(const tg3_model* model, const tg3_image* image_ptr, Image &img);
+  void load_samplers(const tg3_model* model);
+
+  void find_image_uses(const tg3_model* model);
+
+  void assemble_primitive(const tg3_model* model, const tg3_primitive* prim, Primitive &dst, const Mesh &mesh);
+
+  std::size_t n_prims()
+  {
+    std::size_t result(0);
+    for(auto &mesh: m_meshes) result += mesh.primitives.size();
+    return result;
+  }
+
+  template<typename OutType>
+  struct PostConvDefault
+  {
+    void operator()(char* out, uint32_t comp, auto value) { reinterpret_cast<OutType*>(out)[comp] = value; }
+  };
+
+  template<typename OutType, typename PostConvert = PostConvDefault<OutType>>
+  static void load_attribute(const tg3_model* mdl, const tg3_accessor* acc, char* out, std::size_t out_stride, PostConvert &&postconv = PostConvDefault<OutType>());
+
+  void destroy();
+
+  void upload(bool images_only = false);
+
+  void write_texture_set(VkDescriptorSet ds, uint32_t binding);
+  void write_samplers_set(VkDescriptorSet ds, uint32_t binding);
+  void write_storage_set(VkDescriptorSet ds);
+
+  const auto &meshes() { return m_meshes; }
+
+  const auto &buffer() const { return m_buffer; }
+
+  auto n_materials() const { return m_materials.size(); }
+
+  const AABB &aabb() const { return m_aabb; }
+
+  using SceneStats = ::SceneStats;
+
+  SceneStats scene_stats();
+
+  void export_vertices_indexes(char* dst_vertex, char* dst_index, char* dst_attributes = nullptr);
+
+  void export_materials(char* materials);
+
+  void export_primitives(std::vector<Raytracing::SimpleTriangleAccelerationStructure::Mesh> &meshes, char* data_out, VkDeviceAddress base_dev_address);
+
+  void export_indexes(char* data);
+  void export_attributes(char* data);
+
+  using PrimitiveInfo = ::PrimitiveInfo;
+
+  void export_primitive_infos(char* data);
+
+  auto n_sampler() const { return m_samplers.size(); }
+
+  auto n_images() const { return m_images.size(); }
+
+  const VkDeviceSize &vertex_offset() const { return m_vertex_offset; }
+
+  const VkDeviceSize &index_offset() const { return m_index_offset; }
+
+  const VkDeviceSize &cluster_index_offset() const { return m_cluster_index_offset; }
+
+  const VkDeviceSize &cluster_offset() const { return m_cluster_offset; }
+
+  uint32_t n_clusters() const { return m_n_clusters; }
+
+  uint32_t n_cluster_indices() const { return m_n_cluster_indices; }
+
+  void pack_primitive_data();
+
+  const auto &material(uint32_t idx) const { return m_materials[idx]; }
+
+  VkDeviceSize align_storage_size(VkDeviceSize size) { return (size + m_storage_buffer_alignment_mask) & ~m_storage_buffer_alignment_mask; }
+
+  void set_apply_transforms(bool at) { m_process_config.apply_transforms = at; }
+
+  void set_process_config(const GeometryProcessConfig &config) { m_process_config = config; }
+
+  const GeometryProcessConfig &process_config() const { return m_process_config; }
+
+  bool has_lights() const { return !m_lights.empty(); }
+
+  const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
+
+  bool has_camera() const { return !m_cameras.empty(); }
+
+  const std::vector<CameraInfo> &cameras() const { return m_cameras; }
+
+  const CameraInfo &camera(std::size_t idx = 0) const { return m_cameras.at(idx); }
+
+  void choose_texture_transcode_format();
+
+private:
+  static void parse_model(const char* file_pth, tg3_model &model);
+  void extract_lights_and_cameras(const tg3_model* model);
+
+  using meshes_t = std::vector<Mesh>;
+  Vroum3d::Core::Instance* m_instance;
+
+  meshes_t m_meshes;
+  std::vector<Material> m_materials;
+  std::vector<Texture> m_textures;
+  std::vector<Image> m_images;
+  std::vector<Node> m_nodes;
+  std::vector<Sampler> m_samplers;
+  std::vector<GltfPipeline::Light> m_lights;
+  std::vector<CameraInfo> m_cameras;
+  VkDeviceSize m_storage_buffer_alignment_mask;
+
+  VkHandle<VkBuffer> m_buffer;
+  Allocator::OwnedMemory m_buffer_mem;
+
+  AABB m_aabb;
+
+  std::unique_ptr<char[]> m_primitive_data;
+  VkDeviceSize m_material_offset = 0, m_vertex_offset = 0, m_index_offset = 0; // Offset in primitive data storage
+  VkDeviceSize m_cluster_index_offset = 0, m_cluster_offset = 0;
+  uint32_t m_n_clusters = 0, m_n_cluster_indices = 0;
+  std::size_t m_primitive_data_size = 0;
+  ktx_transcode_fmt_e m_color_texture_transcode_format, m_normal_transcode_format;
+  GeometryProcessConfig m_process_config;
+  uint32_t m_next_unnamed_mesh = 0;
+};
+
+template<typename OutType, typename PostConvert>
+void GltfLoader::load_attribute(const tg3_model* mdl, const tg3_accessor* acc, char* out, std::size_t out_stride, PostConvert &&postconv)
+{
+  auto &buffer_view = mdl->buffer_views[acc->buffer_view];
+  auto &buffer = mdl->buffers[buffer_view.buffer];
+
+  auto n_comp = tg3_num_components(acc->type);
+  auto comp_size = tg3_component_size(acc->component_type);
+  auto elem_size = comp_size * n_comp;
+
+  const char* iter = reinterpret_cast<const char*>(buffer.data.data) + buffer_view.byte_offset + acc->byte_offset;
+  auto stride = buffer_view.byte_stride;
+  if(stride == 0)
+    stride = elem_size;
+
+  const char* end = iter + acc->count * stride;
+
+  if(!out_stride)
+    out_stride = sizeof(OutType) * n_comp;
+
+  auto cvrt = [&](auto fun) {
+    for(; iter < end; iter += stride, out += out_stride)
+    {
+      const char* comp_ptr = iter;
+      for(uint32_t comp(0); comp != n_comp; ++comp, comp_ptr += comp_size) postconv(out, comp, fun(comp_ptr));
+    }
+  };
+
+  constexpr bool out_float = std::is_floating_point_v<OutType>;
+  constexpr bool out_int = std::is_integral_v<OutType>;
+  constexpr bool out_signed = std::is_signed_v<OutType>;
+
+  static_assert(out_float || out_int, "Unsupported attribute output format");
+
+  if constexpr(out_float)
+  {
+    if(acc->normalized)
+    {
+      switch(acc->component_type)
+      {
+      case TG3_COMPONENT_TYPE_INT:
+        cvrt([](const char* ptr) { return std::max(OutType(*reinterpret_cast<const int32_t*>(ptr)) / OutType(std::numeric_limits<int32_t>::max()), OutType(-1.0)); });
+        break;
+      case TG3_COMPONENT_TYPE_BYTE: cvrt([](const char* ptr) { return std::max(OutType(*reinterpret_cast<const int8_t*>(ptr)) / OutType(127.0), OutType(-1.0)); }); break;
+      case TG3_COMPONENT_TYPE_SHORT:
+        cvrt([](const char* ptr) { return std::max(OutType(*reinterpret_cast<const int16_t*>(ptr)) / OutType(32767.0), OutType(-1.0)); });
+        break;
+
+      case TG3_COMPONENT_TYPE_UNSIGNED_INT:
+        cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint32_t*>(ptr)) / OutType(std::numeric_limits<uint32_t>::max()); });
+        break;
+      case TG3_COMPONENT_TYPE_UNSIGNED_SHORT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint16_t*>(ptr)) / OutType(65535.0); }); break;
+      case TG3_COMPONENT_TYPE_UNSIGNED_BYTE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint8_t*>(ptr)) / OutType(255.0); }); break;
+
+      case TG3_COMPONENT_TYPE_FLOAT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const float*>(ptr)); }); break;
+      case TG3_COMPONENT_TYPE_DOUBLE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const double*>(ptr)); }); break;
+      default: throw std::runtime_error("Unknown TG3 component type"); break;
+      }
+    }
+    else
+    {
+      switch(acc->component_type)
+      {
+      case TG3_COMPONENT_TYPE_INT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int32_t*>(ptr)); }); break;
+      case TG3_COMPONENT_TYPE_BYTE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int8_t*>(ptr)); }); break;
+      case TG3_COMPONENT_TYPE_SHORT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int16_t*>(ptr)); }); break;
+
+      case TG3_COMPONENT_TYPE_UNSIGNED_INT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint32_t*>(ptr)); }); break;
+      case TG3_COMPONENT_TYPE_UNSIGNED_SHORT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint16_t*>(ptr)); }); break;
+      case TG3_COMPONENT_TYPE_UNSIGNED_BYTE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint8_t*>(ptr)); }); break;
+
+      case TG3_COMPONENT_TYPE_FLOAT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const float*>(ptr)); }); break;
+      case TG3_COMPONENT_TYPE_DOUBLE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const double*>(ptr)); }); break;
+      default: throw std::runtime_error("Unknown TG3 component type"); break;
+      }
+    }
+  }
+  else if constexpr(out_int && !out_signed)
+  {
+    switch(acc->component_type)
+    {
+    case TG3_COMPONENT_TYPE_INT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int32_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_BYTE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int8_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_SHORT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int16_t*>(ptr)); }); break;
+
+    case TG3_COMPONENT_TYPE_UNSIGNED_INT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint32_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_UNSIGNED_BYTE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint8_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_UNSIGNED_SHORT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint16_t*>(ptr)); }); break;
+
+    case TG3_COMPONENT_TYPE_FLOAT:
+      cvrt([](const char* ptr) { return OutType(float(std::numeric_limits<OutType>::max() * (*reinterpret_cast<const float*>(ptr) * 0.5 + 0.5))); });
+      break;
+    case TG3_COMPONENT_TYPE_DOUBLE:
+      cvrt([](const char* ptr) { return OutType(double(std::numeric_limits<OutType>::max() * (*reinterpret_cast<const double*>(ptr) * 0.5 + 0.5))); });
+      break;
+    default: throw std::runtime_error("Unknown TG3 component type"); break;
+    }
+  }
+  else
+  {
+    switch(acc->component_type)
+    {
+    case TG3_COMPONENT_TYPE_INT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int32_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_BYTE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int8_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_SHORT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const int16_t*>(ptr)); }); break;
+
+    case TG3_COMPONENT_TYPE_UNSIGNED_INT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint32_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_UNSIGNED_BYTE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint8_t*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_UNSIGNED_SHORT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const uint16_t*>(ptr)); }); break;
+
+    case TG3_COMPONENT_TYPE_FLOAT: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const float*>(ptr)); }); break;
+    case TG3_COMPONENT_TYPE_DOUBLE: cvrt([](const char* ptr) { return OutType(*reinterpret_cast<const double*>(ptr)); }); break;
+    default: throw std::runtime_error("Unknown TG3 component type"); break;
+    }
+  }
+}
+
+#endif

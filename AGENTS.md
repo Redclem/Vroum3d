@@ -12,16 +12,21 @@ This repository is a C++20 3D rendering engine library built on Vulkan.
 
 Use the `.agent/` directory as persistent working memory across steps and sessions to stay organized and avoid losing context on multi-step engine tasks:
 
-* **Current Task (`current_task.md`):** Maintain `.agent/current_task.md` as the active source of truth for the task in progress. Before starting substantial work, record:
-  * **Goal & Scope:** What is being built, fixed, or refactored, and acceptance criteria.
-  * **Plan / Checklist:** Concrete step-by-step subtasks with status markers (`[ ]`, `[/]`, `[x]`).
-  * **Decisions & Findings:** Key Vulkan architectural choices, discovered constraints, or root-cause notes.
-  * **Verification Status:** Build, shader compilation, test, and validation-layer results.
-* **Supporting Notes (`notes/` or topic files):** For complex subsystems (e.g., render graph design, allocator behavior, synchronization layout transitions, or debugging logs), store focused markdown notes inside `.agent/` so you don't bloat `current_task.md`.
-* **Session Hygiene:**
-  * Read `.agent/current_task.md` first when resuming work in the repository.
-  * Update `.agent/current_task.md` as subtasks complete or plans change.
-  * Do not mix `.agent/` files with engine source or public headers; keep `.agent/` strictly for agent planning, memory, and scratch notes (and respect `.gitignore` if `.agent/` is untracked).
+- **Current Task (`current_task.md`):** Maintain `.agent/current_task.md` as the active source of truth for the task in progress. Before starting substantial work, record:
+  - **Goal & Scope:** What is being built, fixed, or refactored, and acceptance criteria.
+  - **Plan / Checklist:** Concrete step-by-step subtasks with status markers (`[ ]`, `[/]`, `[x]`).
+  - **Decisions & Findings:** Key Vulkan architectural choices, discovered constraints, or root-cause notes.
+  - **Verification Status:** Build, shader compilation, test, and validation-layer results.
+- **Explored Files & Structure (`explored_files.md`):** Maintain `.agent/explored_files.md` as you inspect the codebase so you do not re-read files unnecessarily or miss cross-file coupling. For each inspected file or subsystem boundary, record:
+  - **Responsibility:** Brief summary of what the file/module owns and does.
+  - **Key Symbols:** Main classes, structs, functions, or CMake/shader targets defined there.
+  - **Cross-File Links & Invariants:** Upstream/downstream callers, included headers, shared lifetimes/ownership, synchronization expectations, or layout/ABI contracts between files.
+- **Supporting Notes (`notes/` or topic files):** For complex subsystems (e.g., render graph design, custom allocator behavior, synchronization layout transitions, or debugging logs), store focused markdown notes inside `.agent/` so you don't bloat `current_task.md` or `explored_files.md`.
+- **Session Hygiene:**
+  - Read `.agent/current_task.md` and `.agent/explored_files.md` first when resuming work in the repository.
+  - Update `.agent/explored_files.md` after reading non-trivial files or mapping how multiple files interact; treat recorded summaries as stale if the underlying files are modified later, and verify against the source before relying on details that may have shifted.
+  - Update `.agent/current_task.md` as subtasks complete or plans change.
+  - Do not mix `.agent/` files with engine source or public headers; keep `.agent/` strictly for agent planning, memory, and scratch notes (and respect `.gitignore` if `.agent/` is untracked).
 
 ## Build & Verification Commands
 - **Configure:** `cmake -B build -DCMAKE_BUILD_TYPE=Debug`

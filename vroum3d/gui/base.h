@@ -256,12 +256,15 @@ public:
 
   virtual bool is_interactive() const { return false; }
 
+  virtual bool wants_text_input() const { return false; }
+
   virtual Element* hit_test(Point p) { return (is_interactive() && m_position.contains(p)) ? this : nullptr; }
 
   virtual bool on_event(const Event &) { return false; }
 
   bool is_hovered() const;
   bool is_active() const;
+  bool is_text_focused() const;
 };
 
 using namespace Core;
@@ -301,7 +304,7 @@ private:
   using font_container_t = std::map<std::string, FontAtlas>;
 
   Element *m_root_elem = nullptr, *m_first_element = nullptr;
-  Element *m_hovered_elem = nullptr, *m_active_elem = nullptr;
+  Element *m_hovered_elem = nullptr, *m_active_elem = nullptr, *m_text_focus_elem = nullptr;
   VkDeviceSize m_highlight_buffer_ofs = 0;
 
   DisplayInstance* m_instance;
@@ -391,6 +394,12 @@ public:
   Element* hovered_elem() const { return m_hovered_elem; }
 
   Element* active_elem() const { return m_active_elem; }
+
+  Element* text_focus_elem() const { return m_text_focus_elem; }
+
+  void set_text_focus(Element* elem);
+
+  void clear_text_focus() { set_text_focus(nullptr); }
 
   bool handle_event(const SDL_Event &ev);
 

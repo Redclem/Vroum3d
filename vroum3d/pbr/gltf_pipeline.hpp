@@ -1,0 +1,176 @@
+#ifndef VROUM3D_PBR_GLTF_PIPELINE_HPP_INCLUDED
+#define VROUM3D_PBR_GLTF_PIPELINE_HPP_INCLUDED
+
+#include "../core/pipeline.h"
+#include "../core/pipeline_info.h"
+#include "../math/mat.hpp"
+#include "../math/vec.hpp"
+#include "geometry_types.hpp"
+#include "vulkan/vulkan_core.h"
+
+#include <cstdint>
+
+namespace Vroum3d::Pbr
+{
+
+struct GltfPipelineInfo;
+
+class GltfPipeline : public Vroum3d::Core::Pipeline {
+public:
+  using vec3 = Vroum3d::Math::vec3;
+  using vec4 = Vroum3d::Math::vec4;
+  using vec2 = Vroum3d::Math::vec2;
+  using mat3 = Vroum3d::Math::mat3;
+  using mat4 = Vroum3d::Math::mat4;
+
+  struct Uniform
+  {
+    mat4 transform;
+    vec3 cam_pos;
+    uint32_t debug_mode = 0;
+
+    uint _[12];
+  };
+
+  struct VisibleDraw
+  {
+    uint32_t instance_id;
+    uint32_t cluster_id;
+    uint32_t lod_level;
+  };
+
+  struct MaterialData
+  {
+    vec4 color;
+    int32_t normal_tex, color_tex, mr_tex;
+    int32_t normal_samp, color_samp, mr_samp;
+    float metallic, roughness;
+    uint32_t alpha_mode;
+    float alpha_cutoff;
+  };
+
+  struct Light
+  {
+    mat4 transform;
+    vec3 position_direction;
+    uint is_point;
+    vec3 power;
+    float texel_size; // Extent in world space of shadow map texel along axis where it is the largest
+    float znear = 0.1f, zfar = 100.0f;
+
+    Light(const vec3 &pos_dir, bool _is_point, const vec3 &_power) : position_direction(pos_dir), is_point(_is_point ? 1 : 0), power(_power) {}
+  };
+
+  struct InstanceData
+  {
+    mat4 transform = mat4::identity();
+    vec4 normal_transform[3] = {
+      vec4(1.0, 0.0, 0.0, 0.0),
+      vec4(0.0, 1.0, 0.0, 0.0),
+      vec4(0.0, 0.0, 1.0, 0.0),
+    }; // Normal transform is a mat3 stored as 3xvec4 for shader compatibility
+    uint material_index;
+  };
+
+  struct LightStorage
+  {
+    uint n_lights;
+    vec3 ambient;
+    Light lights[];
+  };
+
+  using Vertex = PackedVertex;
+
+  static constexpr vec4 c_background_color{0.0f, 0.0f, 0.0f, 1.0f};
+
+  static constexpr uint32_t c_position_size = sizeof(vec3);
+  static constexpr uint32_t c_uv_size = sizeof(vec2);
+  static constexpr uint32_t c_normal_size = 4;
+  static constexpr uint32_t c_tangent_size = 4;
+  static constexpr uint32_t c_vertex_size = c_position_size + c_uv_size + c_normal_size + c_tangent_size;
+
+  static constexpr VkIndexType c_index_type = VK_INDEX_TYPE_UINT32;
+  using index_t = std::uint32_t;
+  static constexpr uint32_t c_index_size = 4;
+
+  using PipelineResource = Vroum3d::Core::PipelineResource;
+
+  template<bool Blend = false>
+  struct PipelineInfoT : Vroum3d::Core::RenderPipelineInformation
+  {
+    PipelineInfoT(PipelineResource &pr) :
+      RenderPipelineInformation(pr, "pbr.vert.spv", "pbr.frag.spv", {{c_vertex_size}},
+                                {{0, 0}, {0, c_position_size}, {0, c_position_size + c_uv_size}, {0, c_position_size + c_uv_size + c_normal_size}})
+    {
+      m_attributes[2].format = VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+      m_attributes[3].format = VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+    }
+
+    VkCompareOp depth_compare_op() const { return VK_COMPARE_OP_GREATER_OR_EQUAL; }
+
+    VkBool32 depth_write_enable() const { return Blend ? VK_FALSE : VK_TRUE; }
+
+    std::array<VkPipelineColorBlendAttachmentState, 1> blend_attachment_states() const
+    {
+      if constexpr(Blend)
+      {
+        return {{{VK_TRUE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                  VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT}}};
+      }
+      else
+      {
+        VkPipelineColorBlendAttachmentState bas{};
+        bas.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        return {bas};
+      }
+    }
+  };
+
+  using PipelineInfo = PipelineInfoT<false>;
+
+  GltfPipeline(PipelineResource &pr) : Pipeline(pr, PipelineInfo(pr)) {}
+};
+
+class GltfBlendPipeline : public Vroum3d::Core::Pipeline {
+public:
+  GltfBlendPipeline(Vroum3d::Core::PipelineResource &pr) : Pipeline(pr, GltfPipeline::PipelineInfoT<true>(pr)) {}
+};
+
+template<bool Alpha = false>
+struct ShadowPipelineInfo : Vroum3d::Core::GraphicsPipelineInformation
+{
+  ShadowPipelineInfo(Vroum3d::Core::PipelineResource &pr) : Vroum3d::Core::GraphicsPipelineInformation(pr, "shadow.vert.spv", {{GltfPipeline::c_vertex_size}}, {{0, 0}})
+  {}
+
+  auto rendering_info() const
+  {
+    return VkPipelineRenderingCreateInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr, 0, 0, nullptr, VK_FORMAT_D32_SFLOAT, VK_FORMAT_UNDEFINED};
+  }
+};
+
+template<>
+struct ShadowPipelineInfo<true> : Vroum3d::Core::RenderPipelineInformation
+{
+  ShadowPipelineInfo(Vroum3d::Core::PipelineResource &pr) :
+    Vroum3d::Core::RenderPipelineInformation(pr, "shadow_uv.vert.spv", "shadow.frag.spv", {{GltfPipeline::c_vertex_size}}, {{0, 0}, {0, GltfPipeline::c_position_size}})
+  {}
+
+  auto rendering_info() const
+  {
+    return VkPipelineRenderingCreateInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr, 0, 0, nullptr, VK_FORMAT_D32_SFLOAT, VK_FORMAT_UNDEFINED};
+  }
+
+  std::array<VkPipelineColorBlendAttachmentState, 1> blend_attachment_states() const { return {}; }
+};
+
+template<bool Alpha = false>
+class ShadowPipeline : public Vroum3d::Core::Pipeline {
+public:
+  using Light = GltfPipeline::Light;
+
+  ShadowPipeline(Vroum3d::Core::PipelineResource &pr) : Vroum3d::Core::Pipeline(pr, ShadowPipelineInfo<Alpha>(pr)) {}
+};
+
+} // namespace Vroum3d::Pbr
+
+#endif

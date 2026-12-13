@@ -351,6 +351,259 @@ private:
   Math::vec4 m_fill_color = {0.2f, 0.75f, 0.2f, 1.0f};
 };
 
+/** Framed interactive slider without text. */
+class Slider : public Frame {
+public:
+  enum class Orientation : std::uint8_t
+  {
+    Horizontal = 0,
+    Vertical
+  };
+
+  Slider(Base* base, float min_val = 0.0f, float max_val = 1.0f, float value = 0.0f, Orientation orientation = Orientation::Horizontal, px_t border = 2,
+         px_t margin = 0);
+
+  static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + 3 * sizeof(RectRenderData);
+
+  virtual VkDeviceSize buffer_size() const override { return c_buffer_size; }
+
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual bool is_interactive() const override { return true; }
+
+  virtual bool on_event(const Event &ev) override;
+
+  float value() const { return m_value; }
+
+  void set_value(float v);
+
+  float min_value() const { return m_min; }
+
+  float max_value() const { return m_max; }
+
+  void set_range(float min_val, float max_val);
+
+  float normalized_value() const;
+
+  Orientation orientation() const { return m_orientation; }
+
+  void set_orientation(Orientation o) { m_orientation = o; }
+
+  px_t thumb_size() const { return m_thumb_size; }
+
+  void set_thumb_size(px_t s) { m_thumb_size = s; }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &fill_color() const { return m_fill_color; }
+
+  void set_fill_color(const Math::vec4 &c) { m_fill_color = c; }
+
+  const Math::vec4 &thumb_color() const { return m_thumb_color; }
+
+  void set_thumb_color(const Math::vec4 &c) { m_thumb_color = c; }
+
+  void set_on_change(std::function<void(float)> cb) { m_on_change = std::move(cb); }
+
+private:
+  void update_from_point(Point p);
+
+  float m_min = 0.0f, m_max = 1.0f, m_value = 0.0f;
+  Orientation m_orientation = Orientation::Horizontal;
+  px_t m_thumb_size = 10.0f;
+  Math::vec4 m_bg_color = {0.2f, 0.2f, 0.2f, 1.0f};
+  Math::vec4 m_fill_color = {0.25f, 0.55f, 0.85f, 1.0f};
+  Math::vec4 m_thumb_color = {0.9f, 0.9f, 0.9f, 1.0f};
+  std::function<void(float)> m_on_change;
+  bool m_dragging = false;
+};
+
+/** Framed interactive slider with centered label text. */
+class LabeledSlider : public Slider {
+public:
+  template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
+  LabeledSlider(Base* base, T &&text, float min_val = 0.0f, float max_val = 1.0f, float value = 0.0f, Orientation orientation = Orientation::Horizontal,
+                px_t border = 2, px_t margin = 0) :
+    Slider(base, min_val, max_val, value, orientation, border, margin), m_label(base, std::forward<T>(text))
+  {}
+
+  template<typename T = const char*>
+  LabeledSlider(Base* base, std::uint32_t max_glyphs, T &&text = "", float min_val = 0.0f, float max_val = 1.0f, float value = 0.0f,
+                Orientation orientation = Orientation::Horizontal, px_t border = 2, px_t margin = 0) :
+    Slider(base, min_val, max_val, value, orientation, border, margin), m_label(base, max_glyphs, std::forward<T>(text))
+  {}
+
+  virtual void init() override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Slider::on_layout_change();
+  }
+
+  template<typename Text>
+  void set_text(Text &&t)
+  { m_label.set_text(std::forward<Text>(t)); }
+
+  const Math::vec4 &text_color() const { return m_label.color(); }
+
+  void set_text_color(const Math::vec4 &c) { m_label.set_color(c); }
+
+  Label &label() { return m_label; }
+
+  const Label &label() const { return m_label; }
+
+private:
+  Label m_label;
+};
+
+/** Framed square toggle checkbox without text. */
+class Checkbox : public Frame {
+public:
+  Checkbox(Base* base, bool checked = false, px_t border = 2, px_t margin = 0);
+
+  static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + 2 * sizeof(RectRenderData);
+
+  virtual VkDeviceSize buffer_size() const override { return c_buffer_size; }
+
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual bool is_interactive() const override { return true; }
+
+  virtual bool on_event(const Event &ev) override;
+
+  bool checked() const { return m_checked; }
+
+  void set_checked(bool c);
+
+  void toggle();
+
+  px_t check_padding() const { return m_check_padding; }
+
+  void set_check_padding(px_t p) { m_check_padding = p; }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &check_color() const { return m_check_color; }
+
+  void set_check_color(const Math::vec4 &c) { m_check_color = c; }
+
+  void set_on_change(std::function<void(bool)> cb) { m_on_change = std::move(cb); }
+
+private:
+  bool m_checked = false;
+  bool m_pressed = false;
+  px_t m_check_padding = 3.0f;
+  Math::vec4 m_bg_color = {0.2f, 0.2f, 0.2f, 1.0f};
+  Math::vec4 m_check_color = {0.2f, 0.8f, 0.35f, 1.0f};
+  std::function<void(bool)> m_on_change;
+};
+
+/** Single-line interactive text entry widget with configurable text alignment. */
+class TextEntry : public Frame {
+public:
+  enum class TextAlign : std::uint8_t
+  {
+    Left = 0,
+    Centered
+  };
+
+  template<typename T = const char*>
+  TextEntry(Base* base, std::uint32_t max_glyphs = 128, T &&initial_text = "", TextAlign align = TextAlign::Left, px_t border = 2, px_t margin = 0) :
+    Frame(base, border, margin), m_text(std::forward<T>(initial_text)), m_font(base ? base->default_font() : nullptr), m_max_glyphs(max_glyphs),
+    m_cursor_pos(m_text.size()), m_align(align)
+  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.12f}); }
+
+  virtual VkDeviceSize buffer_size() const override { return Frame::c_buffer_size + 2 * sizeof(RectRenderData) + text_byte_size(m_max_glyphs); }
+
+  virtual void init() override;
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual bool is_interactive() const override { return true; }
+
+  virtual bool wants_text_input() const override { return true; }
+
+  virtual bool on_event(const Event &ev) override;
+
+  const std::string &text() const { return m_text; }
+
+  template<typename Text>
+  void set_text(Text &&t)
+  {
+    m_text = std::forward<Text>(t);
+    m_cursor_pos = m_text.size();
+    arrange();
+  }
+
+  TextAlign text_align() const { return m_align; }
+
+  void set_text_align(TextAlign align)
+  {
+    m_align = align;
+    arrange();
+  }
+
+  px_t text_padding() const { return m_text_padding; }
+
+  void set_text_padding(px_t p)
+  {
+    m_text_padding = p;
+    arrange();
+  }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &text_color() const { return m_text_color; }
+
+  void set_text_color(const Math::vec4 &c) { m_text_color = c; }
+
+  const Math::vec4 &cursor_color() const { return m_cursor_color; }
+
+  void set_cursor_color(const Math::vec4 &c) { m_cursor_color = c; }
+
+  void set_on_change(std::function<void(const std::string &)> cb) { m_on_change = std::move(cb); }
+
+  void set_on_submit(std::function<void(const std::string &)> cb) { m_on_submit = std::move(cb); }
+
+private:
+  std::size_t prev_utf8_pos(std::size_t pos) const;
+  std::size_t next_utf8_pos(std::size_t pos) const;
+  float cursor_advance() const;
+  void update_cursor_from_x(px_t x);
+
+  std::string m_text;
+  Base::font_ptr_t m_font = nullptr;
+  std::uint32_t m_n_glyphs = 0;
+  std::uint32_t m_max_glyphs = 0;
+  std::size_t m_cursor_pos = 0;
+  Math::vec2 m_text_orig{0.0f, 0.0f};
+  px_t m_text_h = 0.0f;
+  px_t m_text_padding = 6.0f;
+  TextAlign m_align = TextAlign::Left;
+  Math::vec4 m_bg_color = {0.15f, 0.15f, 0.15f, 1.0f};
+  Math::vec4 m_text_color = {1.0f, 1.0f, 1.0f, 1.0f};
+  Math::vec4 m_cursor_color = {1.0f, 1.0f, 1.0f, 1.0f};
+  std::function<void(const std::string &)> m_on_change;
+  std::function<void(const std::string &)> m_on_submit;
+};
+
 } // namespace Vroum3d::Gui
 
 #endif

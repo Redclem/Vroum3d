@@ -2,7 +2,10 @@
 #include <vroum3d.h>
 #include <gui/base.h>
 #include <gui/common.h>
+#include <gui/element.h>
 
+#include <SDL3/SDL_keycode.h>
+#include <SDL3/SDL_mouse.h>
 #include <array>
 
 using namespace Vroum3d;
@@ -56,6 +59,59 @@ int main(int, char*[])
 
   Event ev_focus{Event::AcquireFocus{}};
   check(ev_focus.is<Event::AcquireFocus>());
+
+  // Slider range, drag, and scroll behavior (Base* = nullptr is safe for non-Label widgets)
+  Slider slider(nullptr, 0.0f, 100.0f, 25.0f);
+  slider.set_position({0.0f, 0.0f, 114.0f, 24.0f}); // border=2 -> inner {2, 2, 110, 20}, thumb=10 -> span=100
+  check(slider.is_interactive());
+  check(slider.hit_test({50.0f, 10.0f}) == &slider);
+  check(slider.hit_test({200.0f, 10.0f}) == nullptr);
+
+  float last_slider_val = -1.0f;
+  slider.set_on_change([&](float v) { last_slider_val = v; });
+
+  // Click at center (x = 2 + 5 + 50 = 57) -> value 50
+  check(slider.on_event(Event{Event::MouseButton{{57.0f, 10.0f}, SDL_BUTTON_LEFT, true, 1}}));
+  check(slider.value() == 50.0f && last_slider_val == 50.0f);
+  // Drag beyond right edge -> clamps to 100
+  check(slider.on_event(Event{Event::MouseMove{{500.0f, 10.0f}, {10.0f, 0.0f}}}));
+  check(slider.value() == 100.0f && last_slider_val == 100.0f);
+  check(slider.on_event(Event{Event::MouseButton{{500.0f, 10.0f}, SDL_BUTTON_LEFT, false, 1}}));
+
+  // Checkbox square arrange and toggle on click
+  Checkbox cb(nullptr, false, 2, 0);
+  cb.set_position({0.0f, 0.0f, 60.0f, 20.0f});
+  cb.arrange();
+  check(cb.position().w == 20.0f && cb.position().h == 20.0f && cb.position().x == 20.0f);
+
+  bool cb_state = false;
+  cb.set_on_change([&](bool c) { cb_state = c; });
+  check(cb.on_event(Event{Event::MouseButton{{25.0f, 10.0f}, SDL_BUTTON_LEFT, true, 1}}));
+  check(cb.on_event(Event{Event::MouseButton{{25.0f, 10.0f}, SDL_BUTTON_LEFT, false, 1}}));
+  check(cb.checked() && cb_state);
+
+  // TextEntry alignment, text focus events, and editing without font/Base
+  TextEntry te(nullptr, 64, "ab", TextEntry::TextAlign::Centered, 2, 0);
+  check(te.wants_text_input());
+  check(te.is_interactive());
+  check(te.text_align() == TextEntry::TextAlign::Centered);
+  te.set_text_align(TextEntry::TextAlign::Left);
+  check(te.text_align() == TextEntry::TextAlign::Left);
+
+  std::string submitted;
+  te.set_on_submit([&](const std::string &s) { submitted = s; });
+  check(te.on_event(Event{Event::Key{SDLK_LEFT, 0, true}}));
+  check(te.on_event(Event{Event::Key{SDLK_BACKSPACE, 0, true}}));
+  check(te.text() == "b");
+  check(te.on_event(Event{Event::Key{SDLK_END, 0, true}}));
+  check(te.on_event(Event{Event::Key{SDLK_BACKSPACE, 0, true}}));
+  check(te.text().empty());
+  te.set_text("hello");
+  check(te.on_event(Event{Event::Key{SDLK_RETURN, 0, true}}));
+  check(submitted == "hello");
+
+  Event ev_ti{Event::TextInput{"xyz"}};
+  check(ev_ti.is<Event::TextInput>() && ev_ti.as<Event::TextInput>()->text == "xyz");
 
   return 0;
 }

@@ -7,6 +7,7 @@
 #include "../math/vec.hpp"
 #include "element.h"
 
+#include <SDL3/SDL_keyboard.h>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -352,6 +353,27 @@ void Base::update_hovered_element(Point pos)
     m_hovered_elem->on_event(Event{Event::AcquireFocus{}});
 }
 
+void Base::set_text_focus(Element* elem)
+{
+  if(elem == m_text_focus_elem)
+    return;
+
+  if(m_text_focus_elem)
+    m_text_focus_elem->on_event(Event{Event::LoseTextFocus{}});
+
+  bool was_active = (m_text_focus_elem != nullptr);
+  m_text_focus_elem = elem;
+  bool is_active = (m_text_focus_elem != nullptr);
+
+  if(!was_active && is_active)
+    SDL_StartTextInput(m_instance->window());
+  else if(was_active && !is_active)
+    SDL_StopTextInput(m_instance->window());
+
+  if(m_text_focus_elem)
+    m_text_focus_elem->on_event(Event{Event::AcquireTextFocus{}});
+}
+
 bool Base::handle_event(const SDL_Event &ev)
 {
   switch(ev.type)
@@ -375,6 +397,7 @@ bool Base::handle_event(const SDL_Event &ev)
     Point pos{ev.button.x, ev.button.y};
     update_hovered_element(pos);
     m_active_elem = m_hovered_elem;
+    set_text_focus((m_hovered_elem && m_hovered_elem->wants_text_input()) ? m_hovered_elem : nullptr);
     if(m_active_elem)
       return m_active_elem->on_event(Event{Event::MouseButton{pos, ev.button.button, true, ev.button.clicks}});
     return false;
@@ -404,9 +427,16 @@ bool Base::handle_event(const SDL_Event &ev)
   case SDL_EVENT_KEY_DOWN:
   case SDL_EVENT_KEY_UP:
   {
-    Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
+    Element* target = m_text_focus_elem ? m_text_focus_elem : (m_active_elem ? m_active_elem : m_hovered_elem);
     if(target)
       return target->on_event(Event{Event::Key{ev.key.key, ev.key.mod, ev.type == SDL_EVENT_KEY_DOWN}});
+    return false;
+  }
+
+  case SDL_EVENT_TEXT_INPUT:
+  {
+    if(m_text_focus_elem)
+      return m_text_focus_elem->on_event(Event{Event::TextInput{ev.text.text}});
     return false;
   }
 

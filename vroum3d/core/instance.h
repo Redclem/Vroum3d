@@ -339,7 +339,7 @@ public:
   };
 
 	template<typename InstanceInfo>
-	DisplayInstance(Display& disp, InstanceInfo&& ii) : Instance(DelayedDeviceCreation(), ii)
+	DisplayInstance(Display& disp, InstanceInfo&& ii) : Instance(DelayedDeviceCreation(), ii), m_wind(disp.m_wind)
 	{
 		create_surf(disp.m_wind);
 
@@ -434,7 +434,11 @@ public:
 		vk_check(vkWaitForFences(device(), c_frames_in_flight, fences.data(), VK_TRUE, UINT64_MAX));
 	}
 
+	SDL_Window* window() const { return m_wind; }
+
 private:
+
+  SDL_Window* m_wind = nullptr;
 
   void get_present_queue();
 

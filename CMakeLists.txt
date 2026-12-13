@@ -25,12 +25,30 @@ FetchContent_Declare(
 	GIT_TAG main
 )
 
+FetchContent_Declare(
+  meshoptimizer
+  GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+  GIT_TAG master
+)
+
+FetchContent_Declare(
+  tinygltf
+  GIT_REPOSITORY https://github.com/syoyo/tinygltf
+  GIT_TAG v3.0.1
+)
+
+FetchContent_MakeAvailable(spirv_reflect)
+FetchContent_MakeAvailable(ktx_software)
+FetchContent_MakeAvailable(tinygltf)
+FetchContent_MakeAvailable(meshoptimizer)
+
 if(NOT DEFINED KTX_FEATURE_TESTS)
   set(KTX_FEATURE_TESTS OFF)
 endif()
 
-FetchContent_MakeAvailable(spirv_reflect)
-FetchContent_MakeAvailable(ktx_software)
+if(NOT DEFINED TINYGLTF3_BUILD_TESTS)
+  set(TINYGLTF3_BUILD_TESTS OFF)
+endif()
 
 set(VULKAN_LIB "vulkan")
 
@@ -73,7 +91,10 @@ add_library(vroum3d STATIC
 	vroum3d/gui/base.cpp
 	vroum3d/gui/element.cpp
 	vroum3d/gui/font.cpp
+  vroum3d/pbr/geometry_processor.cpp
+  vroum3d/pbr/gltf.cpp
 	ext/stb_impl.cpp
+  ext/mikktspace.c
 )
 
 target_compile_features(vroum3d PUBLIC cxx_std_20)
@@ -100,7 +121,7 @@ elseif("${CMAKE_CXX_COMPILER_ID}" STREQUAL "MSVC")
 endif()
 
 target_compile_options(vroum3d PRIVATE ${VROUM3D_CXXFLAGS})
-target_link_libraries(vroum3d PUBLIC SDL3::SDL3 ${VULKAN_LIB} spirv-reflect-static)
+target_link_libraries(vroum3d PUBLIC SDL3::SDL3 ${VULKAN_LIB} spirv-reflect-static meshoptimizer tinygltf)
 target_include_directories(vroum3d INTERFACE vroum3d ext)
 
 function(add_example ex_name)
@@ -121,6 +142,7 @@ if(VROUM3D_EXAMPLES)
   add_example(gui_grid)
   add_example(gui_dyn_text)
   add_example(gui_widgets)
+  add_example(gui_text_entry)
   add_example(empty_pipeline)
   add_example(instance)
   add_example(pipeman)

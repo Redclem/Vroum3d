@@ -35,6 +35,14 @@ int main(int, char*[])
     btn.set_text(paused ? "Resume Bars" : "Pause Bars");
   });
 
+  Slider raw_slider(&b, 0.0f, 1.0f, 0.5f, Slider::Orientation::Horizontal, 2, 4);
+  LabeledSlider labeled_slider(&b, 32, "Value: 50", 0.0f, 100.0f, 50.0f, Slider::Orientation::Horizontal, 2, 4);
+  labeled_slider.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
+  labeled_slider.set_on_change([&](float val) { labeled_slider.set_text(std::format("Value: {:.0f}", val)); });
+
+  Checkbox cb(&b, true, 2, 4);
+  cb.set_on_change([&](bool checked) { paused = !checked; });
+
   Grid g(&b);
   b.set_root_elem(&g);
 
@@ -44,6 +52,9 @@ int main(int, char*[])
   g.add_element(&hp_bar, 0, 0, opts);
   g.add_element(&stamina_bar, 1, 0, opts);
   g.add_element(&btn, 0, 1, opts);
+  g.add_element(&cb, 1, 1, opts);
+  g.add_element(&raw_slider, 0, 2, opts);
+  g.add_element(&labeled_slider, 1, 2, opts);
 
   b.init();
 
