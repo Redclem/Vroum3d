@@ -11,12 +11,15 @@
 #include <numeric>
 #include <stdexcept>
 
+using namespace Vroum3d::Pbr;
+
 namespace
 {
 
 using vec2 = Vroum3d::Math::vec2;
 using vec3 = Vroum3d::Math::vec3;
 using vec4 = Vroum3d::Math::vec4;
+using PackedVector = Vroum3d::Math::PackedVector;
 
 constexpr unsigned int c_vcache_analysis_size = 16;
 

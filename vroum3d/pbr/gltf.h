@@ -3,7 +3,9 @@
 
 #include "../math/camera.hpp"
 #include "../math/vec.hpp"
+#ifdef VROUM3D_ENABLE_RAYTRACING
 #include "../raytracing/acceleration_structure.h"
+#endif
 #include "../utility.h"
 #include "../volk_wrapper.h"
 #include "geometry_processor.h"
@@ -296,7 +298,9 @@ public:
 
   void export_materials(char* materials);
 
+#ifdef VROUM3D_ENABLE_RAYTRACING
   void export_primitives(std::vector<Raytracing::SimpleTriangleAccelerationStructure::Mesh> &meshes, char* data_out, VkDeviceAddress base_dev_address);
+#endif
 
   void export_indexes(char* data);
   void export_attributes(char* data);
@@ -399,7 +403,7 @@ void GltfLoader::load_attribute(const tg3_model* mdl, const tg3_accessor* acc, c
     for(; iter < end; iter += stride, out += out_stride)
     {
       const char* comp_ptr = iter;
-      for(uint32_t comp(0); comp != n_comp; ++comp, comp_ptr += comp_size) postconv(out, comp, fun(comp_ptr));
+      for(uint32_t comp(0); comp != static_cast<uint32_t>(n_comp); ++comp, comp_ptr += comp_size) postconv(out, comp, fun(comp_ptr));
     }
   };
 

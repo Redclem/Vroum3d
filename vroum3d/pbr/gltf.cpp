@@ -1,11 +1,13 @@
 #include "gltf.h"
 
-#include "core/vkutil.h"
+#include "../core/objects.h"
+#include "../core/update_descriptor_set.hpp"
+#include "../core/vkutil.h"
 #include "gltf_pipeline.hpp"
-#include "math/mat.hpp"
-#include "math/vec.hpp"
+#include "../math/mat.hpp"
+#include "../math/vec.hpp"
 #include "tiny_gltf_v3.h"
-#include "volk_wrapper.h"
+#include "../volk_wrapper.h"
 
 #include <cstdint>
 #include <cstring>
@@ -18,6 +20,7 @@
 
 using namespace Vroum3d::Core;
 using namespace Vroum3d::Math;
+using namespace Vroum3d::Pbr;
 
 using std::uint16_t;
 
@@ -497,7 +500,6 @@ void GltfLoader::upload(bool images_only)
                             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
 
   VkDeviceSize staging_size(0);
-  VkMemoryRequirements mr;
 
   if((m_meshes.empty() || images_only) && m_images.empty()) return;
 
@@ -681,9 +683,9 @@ void GltfLoader::write_samplers_set(VkDescriptorSet ds, uint32_t binding)
   vkUpdateDescriptorSets(m_instance->device(), 1, &wds, 0, nullptr);
 }
 
-GltfLoader::SceneStats GltfLoader::scene_stats()
+SceneStats GltfLoader::scene_stats()
 {
-  GltfLoader::SceneStats res{0, 0};
+  SceneStats res{0, 0};
 
   for(auto &mesh: m_meshes)
     for(auto &prim: mesh.primitives)
@@ -764,6 +766,7 @@ void GltfLoader::export_materials(char* materials)
   }
 }
 
+#ifdef VROUM3D_ENABLE_RAYTRACING
 void GltfLoader::export_primitives(std::vector<Raytracing::SimpleTriangleAccelerationStructure::Mesh> &meshes, char* data_out, VkDeviceAddress base_dev_address)
 {
   using Math::vec3;
@@ -792,6 +795,7 @@ void GltfLoader::export_primitives(std::vector<Raytracing::SimpleTriangleAcceler
       data_out += prim.n_vertex * c_as_vert_size + prim.n_index * c_index_size;
     }
 }
+#endif
 
 void GltfLoader::export_primitive_infos(char* data)
 {

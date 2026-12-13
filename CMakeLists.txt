@@ -118,6 +118,9 @@ add_library(vroum3d STATIC
 	vroum3d/gui/element.cpp
 	vroum3d/gui/font.cpp
 
+  vroum3d/pbr/geometry_processor.cpp
+  vroum3d/pbr/gltf.cpp
+
   vroum3d/raytracing/pipeline.cpp
   vroum3d/raytracing/acceleration_structure.cpp
 
@@ -257,6 +260,7 @@ if(VROUM3D_TESTS)
   add_exec_test(large_buffers)
   add_exec_test(submit_semaphore)
   add_exec_test(gui_elements)
+  add_exec_test(geometry_processor)
 
   set(VROUM3D_SHADERS ON)
 endif()
@@ -281,7 +285,6 @@ add_shader(gui_text.frag)
 add_shader(cluster_cull.comp)
 add_shader(pbr.frag)
 add_shader(pbr.vert)
-add_shader(pbr_structs.glsl)
 add_shader(shadow.frag)
 add_shader(shadow.vert)
 add_shader(shadow_uv.vert)
