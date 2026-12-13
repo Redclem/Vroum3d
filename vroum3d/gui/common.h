@@ -118,7 +118,10 @@ struct Rect : Point,
 struct RenderCommands
 {
   struct Fill
-  { VkDeviceSize buffer_ofs, n_vertex; };
+  {
+    VkDeviceSize buffer_ofs, n_vertex;
+    Vroum3d::Math::vec4 color = {0.0f, 0.0f, 0.0f, 1.0f};
+  };
 
   struct Textured
   {
@@ -130,6 +133,7 @@ struct RenderCommands
   {
     VkDeviceSize vertex_buffer_ofs, index_buffer_ofs, n_index;
     std::uint32_t texture_id;
+    Vroum3d::Math::vec4 color = {0.0f, 0.0f, 0.0f, 1.0f};
   };
 
   std::vector<Fill> fills;

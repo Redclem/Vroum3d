@@ -21,27 +21,50 @@
 
 using namespace Vroum3d::Gui;
 
-struct FillPipeInfo : public RenderPipelineInformation
+struct GuiPipelineInfo : public RenderPipelineInformation
 {
-  FillPipeInfo(PipelineResource &pr) : RenderPipelineInformation(pr, "gui_simple.vert.spv", "gui_fill.frag.spv", {{sizeof(Point)}}, {{0, 0}}) {}
+  using RenderPipelineInformation::RenderPipelineInformation;
+
+  VkCompareOp depth_compare_op() const { return VK_COMPARE_OP_ALWAYS; }
+
+  VkBool32 depth_test_enable() const { return VK_FALSE; }
+
+  VkBool32 depth_write_enable() const { return VK_FALSE; }
+
+  std::array<VkPipelineColorBlendAttachmentState, 1> blend_attachment_states() const
+  {
+    VkPipelineColorBlendAttachmentState cbas = {VK_FALSE,
+                                                VK_BLEND_FACTOR_ONE,
+                                                VK_BLEND_FACTOR_ZERO,
+                                                VK_BLEND_OP_ADD,
+                                                VK_BLEND_FACTOR_ONE,
+                                                VK_BLEND_FACTOR_ZERO,
+                                                VK_BLEND_OP_ADD,
+                                                VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
+
+    return {cbas};
+  }
+};
+
+struct FillPipeInfo : public GuiPipelineInfo
+{
+  FillPipeInfo(PipelineResource &pr) : GuiPipelineInfo(pr, "gui_simple.vert.spv", "gui_fill.frag.spv", {{sizeof(Point)}}, {{0, 0}}) {}
 
   auto get_primitive_topology() const { return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; }
 };
 
-struct TexturedPipeInfo : public RenderPipelineInformation
+struct TexturedPipeInfo : public GuiPipelineInfo
 {
 
 
-  TexturedPipeInfo(PipelineResource &pr) :
-    RenderPipelineInformation(pr, "gui_uv.vert.spv", "gui_textured.frag.spv", {{sizeof(TexturedPoint)}}, {{0, 0}, {0, sizeof(Point)}})
-  {}
+  TexturedPipeInfo(PipelineResource &pr) : GuiPipelineInfo(pr, "gui_uv.vert.spv", "gui_textured.frag.spv", {{sizeof(TexturedPoint)}}, {{0, 0}, {0, sizeof(Point)}}) {}
 
   auto get_primitive_topology() const { return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; }
 };
 
-struct TextPipeInfo : public RenderPipelineInformation
+struct TextPipeInfo : public GuiPipelineInfo
 {
-  TextPipeInfo(PipelineResource &pr) : RenderPipelineInformation(pr, "gui_uv.vert.spv", "gui_text.frag.spv", {{sizeof(TexturedPoint)}}, {{0, 0}, {0, sizeof(Point)}}) {}
+  TextPipeInfo(PipelineResource &pr) : GuiPipelineInfo(pr, "gui_uv.vert.spv", "gui_text.frag.spv", {{sizeof(TexturedPoint)}}, {{0, 0}, {0, sizeof(Point)}}) {}
 
   auto get_primitive_topology() const { return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; }
 
@@ -65,7 +88,9 @@ struct TextPipeInfo : public RenderPipelineInformation
 Base::Base(DisplayInstance &inst, PipelineResource &pr) :
   m_instance(&inst), m_pipe_res(&pr), m_device(inst.device()), m_fill_pipe(pr, FillPipeInfo(pr)), m_textured_pipe(pr, TexturedPipeInfo(pr)),
   m_text_pipe(pr, TextPipeInfo(pr))
-{ init_command_buffers(); }
+{
+  init_command_buffers();
+}
 
 void Base::destroy()
 {
@@ -101,7 +126,8 @@ void Base::destroy()
 
 void Base::init()
 {
-  if(m_root_elem) m_root_elem->init();
+  if(m_root_elem)
+    m_root_elem->init();
 
   /** Gather texture and buffer memory requirements */
 
@@ -118,10 +144,9 @@ void Base::init()
     elem->set_buffer_offset(m_buffer_size);
 
     VkDeviceSize buf_size = elem->buffer_size();
-    if(buf_size & (c_element_buffer_alignment - 1))
+    if(buf_size & (c_element_buffer_alignment_mask))
     {
-      buf_size &= ~(c_element_buffer_alignment - 1);
-      buf_size += c_element_buffer_alignment;
+      buf_size = (buf_size + c_element_buffer_alignment_mask) & ~c_element_buffer_alignment_mask;
     }
     m_buffer_size += buf_size;
   }
@@ -194,7 +219,10 @@ void Base::build_render_buffer()
 {
   m_render_commands.clear();
 
-  if(m_root_elem) { m_root_elem->record_render_commands(m_render_commands); }
+  if(m_root_elem)
+  {
+    m_root_elem->record_render_commands(m_render_commands);
+  }
 
   VkDeviceSize buffer_ofs(m_buffer_size * instance()->next_frame());
   char* data_ptr = m_mapped_buffer_ptr + buffer_ofs;
@@ -236,6 +264,9 @@ void Base::build_render_buffer()
 
     for(auto &cmd: m_render_commands.fills)
     {
+      pc.color = cmd.color;
+      vkCmdPushConstants(cmd_buf, m_fill_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+
       cmd.buffer_ofs += buffer_ofs;
       vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.buffer_ofs);
       vkCmdDraw(cmd_buf, cmd.n_vertex, 1, 0, 0);
@@ -282,6 +313,7 @@ void Base::build_render_buffer()
     {
       cmd.vertex_buffer_ofs += buffer_ofs;
       cmd.index_buffer_ofs += buffer_ofs;
+      pc.color = cmd.color;
       pc.texture_index = cmd.texture_id;
       vkCmdPushConstants(cmd_buf, m_text_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 
@@ -299,7 +331,8 @@ void Base::build_render_buffer()
 
 void Base::render()
 {
-  if(!instance()->acquire_next_image()) return;
+  if(!instance()->acquire_next_image())
+    return;
 
   build_render_buffer();
 
@@ -310,7 +343,8 @@ void Base::create_descriptor_set()
 {
   std::uint32_t n_tex(m_textures.size() + m_fonts.size());
 
-  if(n_tex == 0) return;
+  if(n_tex == 0)
+    return;
 
   std::array<VkDescriptorPoolSize, 2> sizes = {{
     {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
@@ -361,7 +395,8 @@ VkDeviceSize Base::load_textures(std::vector<StbiPtr> &textures)
     int channels;
     int w, h;
     StbiPtr p(stbi_load(name.c_str(), &w, &h, &channels, chan));
-    if(!p) throw std::runtime_error(std::format("Could not load texture at path {}", name));
+    if(!p)
+      throw std::runtime_error(std::format("Could not load texture at path {}", name));
 
     textures.emplace_back(std::move(p));
     tex.w = w;
@@ -455,9 +490,7 @@ VkDeviceSize Base::load_font_bitmaps(std::vector<Base::font_bitmap_t> &bitmaps)
   for(auto &[name, font]: m_fonts)
   {
     Font f(name.c_str());
-    auto [bmp, atlas] = f.render_char_atlas();
-
-    font.glyphs = std::move(atlas);
+    auto bmp = f.render_char_atlas(font.glyphs);
 
     VkImageCreateInfo imnfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                             nullptr,

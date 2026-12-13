@@ -4,6 +4,7 @@
 #include "base.h"
 #include "common.h"
 
+#include <algorithm>
 #include <cassert>
 #include <numeric>
 #include <vulkan/vulkan_core.h>
@@ -29,7 +30,7 @@ void Frame::upload_buffer(char* buffer_data_ptr)
 
 void Frame::record_render_commands(RenderCommands &rc)
 {
-  frame_render(rc, m_buffer_offset + Element::c_buffer_size);
+  frame_render(rc, m_buffer_offset + Element::c_buffer_size, m_color);
 }
 
 void Image::init()
@@ -98,7 +99,7 @@ void Label::arrange()
 
 void Label::record_render_commands(RenderCommands &rc)
 {
-  text_render(rc, m_buffer_offset, m_n_glyphs, m_font->set_index);
+  text_render(rc, m_buffer_offset, m_n_glyphs, m_font->set_index, m_color);
 }
 
 Extent Label::get_min_dimensions()
@@ -228,4 +229,106 @@ void FramedElement::arrange()
   auto bord_marg = border() + margin();
   m_contained_element->set_position({position().x + bord_marg, position().y + bord_marg, position().w - 2.0f * bord_marg, position().h - 2.0f * bord_marg});
   m_contained_element->arrange();
+}
+
+void Button::init()
+{
+  Frame::init();
+  m_label.init();
+  m_label.set_parent_element(this);
+}
+
+void Button::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+  rect_write_buffer(buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size, Rect(position()).shrink(margin()));
+}
+
+Extent Button::get_min_dimensions()
+{
+  Extent inner = m_label.get_min_dimensions();
+  auto bord_marg = border() + margin();
+  return {inner.w + 2.0f * bord_marg, inner.h + 2.0f * bord_marg};
+}
+
+void Button::arrange()
+{
+  auto bord_marg = border() + margin();
+  m_label.set_position({position().x + bord_marg, position().y + bord_marg, position().w - 2.0f * bord_marg, position().h - 2.0f * bord_marg});
+  m_label.arrange();
+}
+
+void Button::record_render_commands(RenderCommands &rc)
+{
+  rect_render(rc, m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size, m_bg_color);
+  Frame::record_render_commands(rc);
+  m_label.record_render_commands(rc);
+}
+
+void ProgressBar::init()
+{
+  Frame::init();
+  m_label.init();
+  m_label.set_parent_element(this);
+}
+
+void ProgressBar::set_value(float v)
+{
+  m_value = std::clamp(v, 0.0f, 1.0f);
+}
+
+void ProgressBar::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  rect_write_buffer(base_ptr, Rect(position()).shrink(margin()));
+
+  Rect inner = Rect(position()).shrink(margin() + border());
+  float t = std::clamp(m_value, 0.0f, 1.0f);
+  Rect fill_rect = inner;
+
+  switch(m_direction)
+  {
+  case FillDirection::LeftToRight:
+    fill_rect.w = inner.w * t;
+    break;
+  case FillDirection::RightToLeft:
+    fill_rect.x = inner.x + inner.w * (1.0f - t);
+    fill_rect.w = inner.w * t;
+    break;
+  case FillDirection::TopToBottom:
+    fill_rect.h = inner.h * t;
+    break;
+  case FillDirection::BottomToTop:
+    fill_rect.y = inner.y + inner.h * (1.0f - t);
+    fill_rect.h = inner.h * t;
+    break;
+  }
+
+  rect_write_buffer(base_ptr + sizeof(RectRenderData), fill_rect);
+}
+
+Extent ProgressBar::get_min_dimensions()
+{
+  Extent inner = m_label.get_min_dimensions();
+  auto bord_marg = border() + margin();
+  return {inner.w + 2.0f * bord_marg, inner.h + 2.0f * bord_marg};
+}
+
+void ProgressBar::arrange()
+{
+  auto bord_marg = border() + margin();
+  m_label.set_position({position().x + bord_marg, position().y + bord_marg, position().w - 2.0f * bord_marg, position().h - 2.0f * bord_marg});
+  m_label.arrange();
+}
+
+void ProgressBar::record_render_commands(RenderCommands &rc)
+{
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_bg_color);
+  if(m_value > 0.0f)
+    rect_render(rc, base_ofs + sizeof(RectRenderData), m_fill_color);
+  Frame::record_render_commands(rc);
+  m_label.record_render_commands(rc);
 }

@@ -82,7 +82,9 @@ public:
 
   // Data required to render a frame
   struct FrameRenderData
-  { std::array<Point, 10> points; };
+  {
+    std::array<Point, 10> points;
+  };
 
   /**
    * Write data for frame rendering
@@ -112,14 +114,36 @@ public:
     rd.points[9] = pts_inner[0];
   }
 
-  static void frame_render(RenderCommands &rc, VkDeviceSize offset) { rc.fill(offset, 10); }
+  static void frame_render(RenderCommands &rc, VkDeviceSize offset, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f}) { rc.fill(offset, 10, color); }
+
+  struct RectRenderData
+  {
+    std::array<Point, 4> points;
+  };
+
+  /**
+   * Write data for filled rectangle rendering
+   *
+   * @param buffer_data_ptr Pointer to buffer space receiving data
+   * @param pos Rectangle bounds
+   */
+  static void rect_write_buffer(char* buffer_data_ptr, const Rect &pos)
+  {
+    RectRenderData &rd = *reinterpret_cast<RectRenderData*>(buffer_data_ptr);
+    auto pts = pos.rect_points();
+    rd.points = {{pts[0], pts[1], pts[3], pts[2]}};
+  }
+
+  static void rect_render(RenderCommands &rc, VkDeviceSize offset, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f}) { rc.fill(offset, 4, color); }
 
   /**
    * Text utility functions
    */
 
   struct GlyphData
-  { TexturedPoint pts[4]; };
+  {
+    TexturedPoint pts[4];
+  };
 
   /**
    * Compute buffer size to reserve to render text
@@ -136,7 +160,12 @@ public:
    * @param n_glyphs number of rendered glyphs
    *
    */
-  static VkDeviceSize text_byte_size(std::uint32_t n_glyphs) { return n_glyphs * (sizeof(Element::GlyphData) + 5 * sizeof(std::uint16_t)) - sizeof(std::uint16_t); }
+  static VkDeviceSize text_byte_size(std::uint32_t n_glyphs)
+  {
+    if(n_glyphs == 0)
+      return 0;
+    return n_glyphs * (sizeof(Element::GlyphData) + 5 * sizeof(std::uint16_t)) - sizeof(std::uint16_t);
+  }
 
   /**
    * Export text buffer data
@@ -160,7 +189,8 @@ public:
 
     auto proc_vert = [&](char32_t point) {
       auto iter = glyphs.find(point);
-      if(iter == glyphs.end()) return;
+      if(iter == glyphs.end())
+        return;
 
       const auto &g = iter->second;
 
@@ -180,7 +210,8 @@ public:
 
     for(std::size_t g(0); g != n_glyphs; ++g)
     {
-      if(g) *(index_iter++) = 0xFFFF;
+      if(g)
+        *(index_iter++) = 0xFFFF;
 
       *(index_iter++) = idx++;
       *(index_iter++) = idx++;
@@ -200,9 +231,10 @@ public:
    * @param set_index index of the glyph atlas into the descriptor set
    * @return Type and description of the returned value.
    */
-  static void text_render(RenderCommands &rc, VkDeviceSize offset, std::size_t n_glyphs, std::uint32_t set_index)
+  static void text_render(RenderCommands &rc, VkDeviceSize offset, std::size_t n_glyphs, std::uint32_t set_index, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f})
   {
-    if(n_glyphs) rc.text(offset, offset + n_glyphs * sizeof(GlyphData), n_glyphs * 5 - 1, set_index);
+    if(n_glyphs)
+      rc.text(offset, offset + n_glyphs * sizeof(GlyphData), n_glyphs * 5 - 1, set_index, color);
   }
 
   void set_parent_element(Element* elem) { m_parent_element = elem; }
@@ -212,7 +244,8 @@ public:
   /** Call when size of element is changed or should be reevaluated (typically if child size changes) */
   virtual void on_layout_change()
   {
-    if(m_parent_element) m_parent_element->on_layout_change();
+    if(m_parent_element)
+      m_parent_element->on_layout_change();
   }
 };
 
@@ -244,9 +277,9 @@ public:
   using texture_ptr_t = Texture*;
   using font_ptr_t = FontAtlas*;
 
-  static constexpr VkDeviceSize c_element_buffer_alignment = 4;
+  static constexpr VkDeviceSize c_element_buffer_alignment_mask = 3;
 
-  static_assert((c_element_buffer_alignment & (c_element_buffer_alignment - 1)) == 0);
+  static_assert((c_element_buffer_alignment_mask & (c_element_buffer_alignment_mask + 1)) == 0);
 
 private:
   using texture_container_t = std::map<std::string, Texture>;
@@ -293,7 +326,8 @@ public:
 
   void arrange()
   {
-    if(!m_root_elem) return;
+    if(!m_root_elem)
+      return;
     m_root_elem->set_position({0, 0, m_instance->w(), m_instance->h()});
     m_root_elem->arrange();
   }
@@ -311,15 +345,29 @@ public:
 
   template<typename T>
   texture_ptr_t require_texture(T &&pth)
-  { return &m_textures.emplace(std::forward<T>(pth), Texture{}).first->second; }
+  {
+    return &m_textures.emplace(std::forward<T>(pth), Texture{}).first->second;
+  }
 
   template<typename Pth>
   font_ptr_t require_font(Pth &&pth)
-  { return &m_fonts.emplace(std::forward<Pth>(pth), FontAtlas{}).first->second; }
+  {
+    auto [iter, wasins] = m_fonts.emplace(std::forward<Pth>(pth), FontAtlas{});
+
+    if(wasins)
+    {
+      Font f(pth);
+      iter->second.glyphs = f.create_imageless_atlas();
+    }
+
+    return &iter->second;
+  }
 
   template<typename Pth>
   void set_default_font(Pth &&pth)
-  { m_default_font = require_font(std::forward<Pth>(pth)); }
+  {
+    m_default_font = require_font(std::forward<Pth>(pth));
+  }
 
   void render();
 

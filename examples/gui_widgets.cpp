@@ -1,0 +1,72 @@
+#include "../vroum3d/vroum3d.h"
+#include "gui/element.h"
+
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_oldnames.h>
+#include <cmath>
+#include <format>
+
+using namespace Vroum3d::Core;
+using namespace Vroum3d::Gui;
+
+int main(int, char*[])
+{
+  Display disp;
+  DisplayInstance inst(disp);
+  PipelineResource pr(inst);
+
+  Base b(inst, pr);
+  b.set_default_font("fonts/font.ttf");
+
+  Button btn(&b, "Start", 3, 4, {0.25f, 0.45f, 0.85f, 1.0f});
+  btn.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
+
+  ProgressBar hp_bar(&b, 64, "HP 100 / 100", 1.0f, ProgressBar::FillDirection::LeftToRight, 2, 4);
+  hp_bar.set_fill_color({0.85f, 0.2f, 0.2f, 1.0f});
+  hp_bar.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
+
+  ProgressBar stamina_bar(&b, 64, "Stamina", 0.75f, ProgressBar::FillDirection::RightToLeft, 2, 4);
+  stamina_bar.set_fill_color({0.2f, 0.8f, 0.35f, 1.0f});
+  stamina_bar.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
+
+  Grid g(&b);
+  b.set_root_elem(&g);
+
+  Grid::PositionOptions opts;
+  opts.margin = 8;
+
+  g.add_element(&hp_bar, 0, 0, opts);
+  g.add_element(&stamina_bar, 1, 0, opts);
+  g.add_element(&btn, 0, 1, opts);
+
+  b.init();
+
+  bool run(true);
+  std::uint64_t frame(0);
+  while(run)
+  {
+    SDL_Event evnt;
+    while(SDL_PollEvent(&evnt))
+    {
+      switch(evnt.type)
+      {
+      case SDL_EVENT_QUIT: run = false; break;
+      case SDL_EVENT_WINDOW_RESIZED: b.arrange(); break;
+      }
+    }
+    if(!run)
+      break;
+
+    if(inst.render_done())
+    {
+      float t = 0.5f + 0.5f * std::sin(float(frame) * 0.0003f);
+      hp_bar.set_value(t);
+      hp_bar.set_text(std::format("HP {} / 100", int(t * 100.0f)));
+      stamina_bar.set_value(1.0f - t);
+      b.render();
+      ++frame;
+    }
+  }
+
+  return 0;
+}

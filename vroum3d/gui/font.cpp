@@ -29,7 +29,7 @@ void Font::open(const char* pth)
   stbtt_InitFont(&m_info, reinterpret_cast<unsigned char*>(m_buffer.get()), 0);
 }
 
-std::pair<Bitmap<Font::font_px_t>, Font::atlas_glyphs_t> Font::render_char_atlas()
+Bitmap<Font::font_px_t> Font::render_char_atlas(Font::atlas_glyphs_t &glyphs)
 {
   Bitmap<Font::font_px_t> res(1024, 1024);
   stbtt_pack_context ctx;
@@ -37,14 +37,13 @@ std::pair<Bitmap<Font::font_px_t>, Font::atlas_glyphs_t> Font::render_char_atlas
   check(stbtt_PackBegin(&ctx, res.data(), res.w(), res.h(), res.w(), 1, nullptr));
   stbtt_PackSetSkipMissingCodepoints(&ctx, 1);
 
-  std::vector<stbtt_packedchar> packed_chars(0x80 - 0x20 + 0x100 - 0xc0);
+  std::vector<stbtt_packedchar> packed_chars(c_n_packed_chars);
 
-  constexpr std::size_t font_size = 24;
+  constexpr float font_size = 24;
 
-  std::array<stbtt_pack_range, 2> ranges = {
-    {{font_size, 0x20, nullptr, 0x80 - 0x20, packed_chars.data(), 0, 0}, {font_size, 0xc0, nullptr, 0x100 - 0xc0, packed_chars.data() + 0x80 - 0x20, 0, 0}}};
+  auto pr = pack_ranges(font_size, packed_chars.data());
 
-  stbtt_PackFontRanges(&ctx, reinterpret_cast<unsigned char*>(m_buffer.get()), 0, ranges.data(), ranges.size());
+  stbtt_PackFontRanges(&ctx, reinterpret_cast<unsigned char*>(m_buffer.get()), 0, pr.data(), pr.size());
 
   uint32_t req_w(0), req_h(0);
   for(auto &elem: packed_chars)
@@ -55,25 +54,43 @@ std::pair<Bitmap<Font::font_px_t>, Font::atlas_glyphs_t> Font::render_char_atlas
 
   stbtt_PackEnd(&ctx);
 
-  atlas_glyphs_t glyphs;
-
   float wf(req_w), hf(req_h);
 
-  for(auto &elem: ranges)
+  for(auto &elem: pr)
   {
     uint32_t code(elem.first_unicode_codepoint_in_range);
     for(auto iter = elem.chardata_for_range, end = elem.chardata_for_range + elem.num_chars; iter != end; ++iter, ++code)
     {
-      glyphs.emplace(code, Glyph{{float(iter->x0) / wf, float(iter->y0) / hf},
-                                 {float(iter->x1) / wf, float(iter->y1) / hf},
-                                 {iter->xoff, iter->yoff},
-                                 iter->xadvance,
-                                 uint16_t(iter->x1 - iter->x0),
-                                 uint16_t(iter->y1 - iter->y0)});
+      glyphs.insert_or_assign(code, Glyph{{float(iter->x0) / wf, float(iter->y0) / hf},
+                                          {float(iter->x1) / wf, float(iter->y1) / hf},
+                                          {iter->xoff, iter->yoff},
+                                          iter->xadvance,
+                                          uint16_t(iter->x1 - iter->x0),
+                                          uint16_t(iter->y1 - iter->y0)});
     }
   }
 
-  return {res.sub(0, 0, req_w, req_h), glyphs};
+  return res.sub(0, 0, req_w, req_h);
+}
+
+Font::atlas_glyphs_t Font::create_imageless_atlas()
+{
+  atlas_glyphs_t res;
+
+  auto pr = pack_ranges(1.0f, nullptr);
+
+  for(auto &range: pr)
+  {
+    for(int j = 0; j < range.num_chars; ++j)
+    {
+      int cp = range.array_of_unicode_codepoints ? range.array_of_unicode_codepoints[j] : (range.first_unicode_codepoint_in_range + j);
+      if(stbtt_FindGlyphIndex(&m_info, cp) != 0)
+      {
+        res.emplace(cp, atlas_glyphs_t::mapped_type{});
+      }
+    }
+  }
+  return res;
 }
 
 using cvrt_t = std::codecvt<char32_t, char, std::mbstate_t>;

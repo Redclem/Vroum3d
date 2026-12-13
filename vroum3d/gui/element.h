@@ -17,6 +17,7 @@ namespace Vroum3d::Gui
 
 class Frame : public Element {
   px_t m_border, m_margin;
+  Math::vec4 m_color = {0.0f, 0.0f, 0.0f, 1.0f};
 
   using RenderData = FrameRenderData;
 
@@ -25,11 +26,17 @@ public:
 
   auto margin() const { return m_margin; }
 
+  const Math::vec4 &color() const { return m_color; }
+
   void set_border(px_t b) { m_border = b; }
 
   void set_margin(px_t m) { m_margin = m; }
 
-  Frame(Base* base, px_t border = 0, px_t margin = 0) : Element(base), m_border(border), m_margin(margin) {}
+  void set_color(const Math::vec4 &c) { m_color = c; }
+
+  Frame(Base* base, px_t border = 0, px_t margin = 0, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f}) :
+    Element(base), m_border(border), m_margin(margin), m_color(color)
+  {}
 
   static constexpr VkDeviceSize c_buffer_size = sizeof(RenderData);
 
@@ -72,6 +79,7 @@ private:
   Base::font_ptr_t m_font;
 
   Math::vec2 m_text_orig;
+  Math::vec4 m_color = {0.0f, 0.0f, 0.0f, 1.0f};
 
 protected:
   std::size_t m_n_glyphs = 0;
@@ -96,6 +104,10 @@ public:
     m_text = std::forward<Text>(t);
     on_layout_change();
   }
+
+  const Math::vec4 &color() const { return m_color; }
+
+  void set_color(const Math::vec4 &c) { m_color = c; }
 
   virtual VkDeviceSize buffer_size() const override { return text_byte_size(m_max_glyphs); }
 
@@ -202,6 +214,130 @@ public:
 
 private:
   Element* m_contained_element;
+};
+
+/** Framed button element with a background color and centered label text. */
+class Button : public Frame {
+public:
+  template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
+  Button(Base* base, T &&text, px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
+    Frame(base, border, margin), m_label(base, std::forward<T>(text)), m_bg_color(bg_color)
+  {}
+
+  template<typename T = const char*>
+  Button(Base* base, std::uint32_t max_glyphs, T &&text = "", px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
+    Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(text)), m_bg_color(bg_color)
+  {}
+
+  static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + sizeof(RectRenderData);
+
+  virtual VkDeviceSize buffer_size() const override { return c_buffer_size; }
+
+  virtual void init() override;
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
+
+  template<typename Text>
+  void set_text(Text &&t)
+  { m_label.set_text(std::forward<Text>(t)); }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &text_color() const { return m_label.color(); }
+
+  void set_text_color(const Math::vec4 &c) { m_label.set_color(c); }
+
+  Label &label() { return m_label; }
+
+  const Label &label() const { return m_label; }
+
+private:
+  Label m_label;
+  Math::vec4 m_bg_color;
+};
+
+/** Framed progress/status bar (e.g. health or stamina) with variable fill, direction, and centered label. */
+class ProgressBar : public Frame {
+public:
+  enum class FillDirection : std::uint8_t
+  {
+    LeftToRight = 0,
+    RightToLeft,
+    BottomToTop,
+    TopToBottom
+  };
+
+  template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
+  ProgressBar(Base* base, T &&text, float value = 1.0f, FillDirection dir = FillDirection::LeftToRight, px_t border = 2, px_t margin = 0) :
+    Frame(base, border, margin), m_label(base, std::forward<T>(text)), m_value(value), m_direction(dir)
+  {}
+
+  template<typename T = const char*>
+  ProgressBar(Base* base, std::uint32_t max_glyphs = 64, T &&text = "", float value = 1.0f, FillDirection dir = FillDirection::LeftToRight, px_t border = 2,
+              px_t margin = 0) :
+    Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(text)), m_value(value), m_direction(dir)
+  {}
+
+  static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + 2 * sizeof(RectRenderData);
+
+  virtual VkDeviceSize buffer_size() const override { return c_buffer_size; }
+
+  virtual void init() override;
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
+
+  float value() const { return m_value; }
+
+  void set_value(float v);
+
+  FillDirection direction() const { return m_direction; }
+
+  void set_direction(FillDirection dir) { m_direction = dir; }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &fill_color() const { return m_fill_color; }
+
+  void set_fill_color(const Math::vec4 &c) { m_fill_color = c; }
+
+  const Math::vec4 &text_color() const { return m_label.color(); }
+
+  void set_text_color(const Math::vec4 &c) { m_label.set_color(c); }
+
+  template<typename Text>
+  void set_text(Text &&t)
+  { m_label.set_text(std::forward<Text>(t)); }
+
+  Label &label() { return m_label; }
+
+  const Label &label() const { return m_label; }
+
+private:
+  Label m_label;
+  float m_value = 1.0f;
+  FillDirection m_direction = FillDirection::LeftToRight;
+  Math::vec4 m_bg_color = {0.2f, 0.2f, 0.2f, 1.0f};
+  Math::vec4 m_fill_color = {0.2f, 0.75f, 0.2f, 1.0f};
 };
 
 } // namespace Vroum3d::Gui
