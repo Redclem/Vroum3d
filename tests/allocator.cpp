@@ -4,6 +4,8 @@
 
 #include <random>
 
+using namespace Vroum3d::Core;
+
 using namespace Vroum3d;
 
 constexpr std::size_t n_blocks = 10000;

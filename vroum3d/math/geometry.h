@@ -7,15 +7,15 @@ namespace Vroum3d::Math
 {
 
 template<typename Scalar = float>
-struct AABB
+struct generic_AABB
 {
   using vec3 = generic_vec3<Scalar>;
 
   vec3 min, max;
 
-  AABB() : min(std::numeric_limits<float>::max()), max(std::numeric_limits<float>::lowest()) {}
+  generic_AABB() : min(std::numeric_limits<float>::max()), max(std::numeric_limits<float>::lowest()) {}
 
-  void merge_in(const AABB &merged)
+  void merge_in(const generic_AABB &merged)
   {
     min = Vroum3d::Math::inf(min, merged.min);
     max = Vroum3d::Math::sup(max, merged.max);
@@ -35,10 +35,10 @@ struct AABB
   }
 };
 
+using AABB = generic_AABB<>;
+
 struct PackedVector
 {
-  using vec3 = vec3;
-  using vec4 = vec4;
 
   inline static uint32_t packSnorm10(float x)
   {

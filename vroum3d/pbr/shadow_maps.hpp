@@ -2,13 +2,14 @@
 #define VROUM3D_PBR_SHADOW_MAPS_HPP_INCLUDED
 
 #include "../compute/pipeline.h"
+#include "../core/objects.h"
+#include "../math/vec.hpp"
 #include "gltf.h"
 #include "gltf_pipeline.hpp"
 
 #include <array>
 #include <cmath>
 #include <vector>
-#include <vroum3d.h>
 
 namespace Vroum3d::Pbr
 {
@@ -16,10 +17,12 @@ namespace Vroum3d::Pbr
 class ShadowMapManager {
 public:
   using Light = GltfPipeline::Light;
-  using vec3 = Vroum3d::Math::vec3;
-  using vec4 = Vroum3d::Math::vec4;
-  using uvec3 = Vroum3d::Math::uvec3;
-  using mat4 = Vroum3d::Math::mat4;
+  using vec3 = Math::vec3;
+  using vec4 = Math::vec4;
+  using uvec3 = Math::uvec3;
+  using mat4 = Math::mat4;
+
+  using AABB = Math::AABB;
 
   static constexpr uint32_t c_field_shadowmap_side = 1024;
   static constexpr uint32_t c_cubemap_shadowmap_side = 256;
@@ -27,9 +30,11 @@ public:
   static constexpr VkFormat c_vol_shadowmap_format = VK_FORMAT_R16G16_SFLOAT;
 
   std::vector<Light> lights;
-  std::vector<Vroum3d::Core::ImageAndView> shadowmaps;
-  Vroum3d::VkHandle<VkSampler> compare_sampler; // Hardware PCF comparison sampler (renderer)
-  Vroum3d::VkHandle<VkSampler> vol_sampler;     // Nearest non-comparison sampler for (d_first, d_opaque) volumetric shadow maps
+  std::vector<Core::ImageAndView> shadowmaps;
+  VkHandle<VkSampler> compare_sampler; // Hardware PCF comparison sampler (renderer)
+
+  // TODO : remove vol_sampler
+  VkHandle<VkSampler> vol_sampler; // Nearest non-comparison sampler for (d_first, d_opaque) volumetric shadow maps
 
   static std::vector<Light> default_lights()
   {
@@ -75,7 +80,7 @@ public:
 
   void setup_lights(GltfPipeline::LightStorage* lights_ptr, const AABB &scene_aabb, const vec3 &ambient = vec3(0))
   {
-    using namespace Vroum3d::Math;
+    using namespace Math;
 
     lights_ptr->ambient = ambient;
     lights_ptr->n_lights = uint32_t(lights.size());
@@ -120,11 +125,10 @@ public:
     }
   }
 
-  void bake(Vroum3d::Core::Instance &inst, Vroum3d::Core::PipelineResource &pr, Vroum3d::Core::CommandPool &cmd_pool, GltfLoader &gltf_loader,
-            Vroum3d::Core::Buffer &lights_buffer)
+  void bake(Core::Instance &inst, Core::PipelineResource &pr, Core::CommandPool &cmd_pool, GltfLoader &gltf_loader, Core::Buffer &lights_buffer)
   {
     using namespace Vroum3d;
-    using namespace Vroum3d::Core;
+    using namespace Core;
 
     ShadowPipeline<false> shadow_pipe(pr);
     ShadowPipeline<true> shadow_pipe_alpha(pr);
@@ -300,7 +304,8 @@ public:
         cmd_buf.cmd(vkCmdPipelineBarrier2, &di);
 
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 6};
-        VkClearDepthStencilValue clear_val = {.depth = 1.0f};
+        VkClearDepthStencilValue clear_val;
+        clear_val.depth = 1.0f;
         cmd_buf.cmd(vkCmdClearDepthStencilImage, smap, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear_val, 1, &range);
 
         di.pImageMemoryBarriers = &imbs_clear[1];
@@ -317,14 +322,16 @@ public:
           vk_check(vkCreateImageView(inst.device(), &ivci, nullptr, &view));
           tmp_views.push_back(view);
 
-          VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+          VkRenderingAttachmentInfo depth;
+          depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
           depth.imageView = view;
           depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
           depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
           depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
           depth.clearValue.depthStencil = {1.0f, 0};
 
-          VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+          VkRenderingInfo ri;
+          ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
           ri.renderArea = {{0, 0}, {c_cubemap_shadowmap_side, c_cubemap_shadowmap_side}};
           ri.layerCount = 1;
           ri.pDepthAttachment = &depth;
@@ -366,14 +373,16 @@ public:
                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, 1, 0, vkutil::components_id, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1});
 
-        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        VkRenderingAttachmentInfo depth;
+        depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         depth.imageView = smap.view();
         depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         depth.clearValue.depthStencil = {1.0f, 0};
 
-        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        VkRenderingInfo ri;
+        ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
         ri.renderArea = {{0, 0}, {c_field_shadowmap_side, c_field_shadowmap_side}};
         ri.layerCount = 1;
         ri.pDepthAttachment = &depth;
@@ -424,13 +433,13 @@ public:
     for(auto view: tmp_views) vkDestroyImageView(inst.device(), view, nullptr);
   }
 
-  void bake_volumetric(Vroum3d::Core::Instance &inst, Vroum3d::Core::PipelineResource &pr, Vroum3d::Core::CommandPool &cmd_pool, Vroum3d::Core::Buffer &lights_buffer,
-                       VkImageView props1_view, VkImageView props2_view, VkImageView props3_view, VkSampler vol_tex_sampler, const AABB &vol_aabb, VkExtent3D vol_extent)
+  void bake_volumetric(Core::Instance &inst, Core::PipelineResource &pr, Core::CommandPool &cmd_pool, Core::Buffer &lights_buffer, VkImageView props1_view,
+                       VkImageView props2_view, VkImageView props3_view, VkSampler vol_tex_sampler, const AABB &vol_aabb, VkExtent3D vol_extent)
   {
     using namespace Vroum3d;
-    using namespace Vroum3d::Core;
+    using namespace Core;
 
-    Vroum3d::Compute::Pipeline bake_pipe(pr, Vroum3d::Compute::PipelineInformation(pr, "bake_vol_shadow.comp.spv"));
+    Compute::Pipeline bake_pipe(pr, Compute::PipelineInformation(pr, "bake_vol_shadow.comp.spv"));
 
     const uint32_t max_dispatches = uint32_t(lights.size()) * 6u + 1u;
     DescriptorPool tmp_pool(inst, max_dispatches,
@@ -547,9 +556,9 @@ public:
     for(auto view: tmp_views) vkDestroyImageView(inst.device(), view, nullptr);
   }
 
-  std::vector<Vroum3d::Core::UpdateDescriptorSet::DescriptorImageInfo> image_infos() const
+  std::vector<Core::UpdateDescriptorSet::DescriptorImageInfo> image_infos() const
   {
-    std::vector<Vroum3d::Core::UpdateDescriptorSet::DescriptorImageInfo> dim;
+    std::vector<Core::UpdateDescriptorSet::DescriptorImageInfo> dim;
     dim.reserve(shadowmaps.size());
     for(const auto &elem: shadowmaps) { dim.emplace_back(elem.view(), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL); }
     return dim;

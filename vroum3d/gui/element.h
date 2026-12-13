@@ -2,6 +2,7 @@
 #define VROUM3D_GUI_ELEMENT_H_INCLUDED
 
 #include "../math/vec.hpp"
+#include "../volk_wrapper.h"
 #include "base.h"
 #include "common.h"
 
@@ -10,8 +11,6 @@
 #include <functional>
 #include <list>
 #include <vector>
-#include <vulkan/vulkan.h>
-#include <vulkan/vulkan_core.h>
 
 namespace Vroum3d::Gui
 {
@@ -27,11 +26,11 @@ public:
 
   auto margin() const { return m_margin; }
 
-  const Math::vec4 &color() const { return m_color; }
-
   void set_border(px_t b) { m_border = b; }
 
   void set_margin(px_t m) { m_margin = m; }
+
+  const Math::vec4 &color() const { return m_color; }
 
   void set_color(const Math::vec4 &c) { m_color = c; }
 
@@ -225,12 +224,16 @@ public:
   template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
   Button(Base* base, T &&text, px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
     Frame(base, border, margin), m_label(base, std::forward<T>(text)), m_bg_color(bg_color)
-  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f}); }
+  {
+    set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f});
+  }
 
   template<typename T = const char*>
   Button(Base* base, std::uint32_t max_glyphs, T &&text = "", px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
     Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(text)), m_bg_color(bg_color)
-  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f}); }
+  {
+    set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f});
+  }
 
   static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + sizeof(RectRenderData);
 
@@ -256,7 +259,9 @@ public:
 
   template<typename Text>
   void set_text(Text &&t)
-  { m_label.set_text(std::forward<Text>(t)); }
+  {
+    m_label.set_text(std::forward<Text>(t));
+  }
 
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
@@ -295,8 +300,7 @@ public:
 
   template<typename T = const char*>
   ProgressBar(Base* base, std::uint32_t max_glyphs = 64, T &&text = "", float value = 1.0f, FillDirection dir = FillDirection::LeftToRight, px_t border = 2,
-              px_t margin = 0) :
-    Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(text)), m_value(value), m_direction(dir)
+              px_t margin = 0) : Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(text)), m_value(value), m_direction(dir)
   {}
 
   static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + 2 * sizeof(RectRenderData);
@@ -337,7 +341,9 @@ public:
 
   template<typename Text>
   void set_text(Text &&t)
-  { m_label.set_text(std::forward<Text>(t)); }
+  {
+    m_label.set_text(std::forward<Text>(t));
+  }
 
   Label &label() { return m_label; }
 
@@ -360,8 +366,7 @@ public:
     Vertical
   };
 
-  Slider(Base* base, float min_val = 0.0f, float max_val = 1.0f, float value = 0.0f, Orientation orientation = Orientation::Horizontal, px_t border = 2,
-         px_t margin = 0);
+  Slider(Base* base, float min_val = 0.0f, float max_val = 1.0f, float value = 0.0f, Orientation orientation = Orientation::Horizontal, px_t border = 2, px_t margin = 0);
 
   static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + 3 * sizeof(RectRenderData);
 
@@ -426,9 +431,8 @@ private:
 class LabeledSlider : public Slider {
 public:
   template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
-  LabeledSlider(Base* base, T &&text, float min_val = 0.0f, float max_val = 1.0f, float value = 0.0f, Orientation orientation = Orientation::Horizontal,
-                px_t border = 2, px_t margin = 0) :
-    Slider(base, min_val, max_val, value, orientation, border, margin), m_label(base, std::forward<T>(text))
+  LabeledSlider(Base* base, T &&text, float min_val = 0.0f, float max_val = 1.0f, float value = 0.0f, Orientation orientation = Orientation::Horizontal, px_t border = 2,
+                px_t margin = 0) : Slider(base, min_val, max_val, value, orientation, border, margin), m_label(base, std::forward<T>(text))
   {}
 
   template<typename T = const char*>
@@ -450,7 +454,9 @@ public:
 
   template<typename Text>
   void set_text(Text &&t)
-  { m_label.set_text(std::forward<Text>(t)); }
+  {
+    m_label.set_text(std::forward<Text>(t));
+  }
 
   const Math::vec4 &text_color() const { return m_label.color(); }
 
@@ -524,7 +530,9 @@ public:
   TextEntry(Base* base, std::uint32_t max_glyphs = 128, T &&initial_text = "", TextAlign align = TextAlign::Left, px_t border = 2, px_t margin = 0) :
     Frame(base, border, margin), m_text(std::forward<T>(initial_text)), m_font(base ? base->default_font() : nullptr), m_max_glyphs(max_glyphs),
     m_cursor_pos(m_text.size()), m_align(align)
-  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.12f}); }
+  {
+    set_highlight_color({1.0f, 1.0f, 1.0f, 0.12f});
+  }
 
   virtual VkDeviceSize buffer_size() const override { return Frame::c_buffer_size + 2 * sizeof(RectRenderData) + text_byte_size(m_max_glyphs); }
 

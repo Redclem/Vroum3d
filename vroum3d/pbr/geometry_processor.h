@@ -186,6 +186,8 @@ public:
     float parent_error = std::numeric_limits<float>::max();
   };
 
+  using AABB = Vroum3d::Math::AABB;
+
   // Raw float-precision SoA stream accessors for population by asset loaders
   std::vector<vec3> &positions() { return m_positions; }
 

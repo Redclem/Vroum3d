@@ -1,14 +1,14 @@
 #ifndef VROUM3D_PBR_VROUM3D_PBR_GLTF_LOADER_HPP_INCLUDED
 #define VROUM3D_PBR_VROUM3D_PBR_GLTF_LOADER_HPP_INCLUDED
 
+#include "../math/camera.hpp"
+#include "../math/vec.hpp"
+#include "../raytracing/acceleration_structure.h"
+#include "../utility.h"
+#include "../volk_wrapper.h"
 #include "geometry_processor.h"
 #include "geometry_types.hpp"
 #include "gltf_pipeline.hpp"
-#include "math/vec.hpp"
-#include "perspective_camera.hpp"
-#include "raytracing/acceleration_structure.h"
-#include "utility.h"
-#include "volk_wrapper.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,9 +23,6 @@
 #include <type_traits>
 #include <variant>
 #include <vector>
-#include <vroum3d.h>
-#include <vulkan/vulkan_core.h>
-
 
 namespace Vroum3d::Pbr
 {
@@ -36,18 +33,16 @@ namespace Vroum3d::Pbr
 class GltfLoader : public NonCopyable {
 
 public:
-  using vec3 = Vroum3d::Math::vec3;
-  using vec4 = Vroum3d::Math::vec4;
-  using vec2 = Vroum3d::Math::vec2;
-  using mat3 = Vroum3d::Math::mat3;
-  using mat4 = Vroum3d::Math::mat4;
+  using vec3 = Math::vec3;
+  using vec4 = Math::vec4;
+  using vec2 = Math::vec2;
+  using mat3 = Math::mat3;
+  using mat4 = Math::mat4;
 
-  using AABB = ::AABB;
+  using AABB = Math::AABB;
 
   using Vertex = GltfPipeline::Vertex;
 
-  // Used to interpolate props in ray tracing
-  using VertexAttributes = ::VertexAttributes;
 
   using index_t = GltfPipeline::index_t;
 
@@ -121,7 +116,7 @@ public:
       {
         uint32_t level;
 
-        std::size_t operator()(const StbImage &i) const { return 0; }
+        std::size_t operator()(const StbImage &) const { return 0; }
 
         std::size_t operator()(const KtxPtr &p) const
         {
@@ -138,7 +133,7 @@ public:
 
     VkHandle<VkImage> image;
     VkHandle<VkImageView> view;
-    Allocator::OwnedMemory mem;
+    Core::Allocator::OwnedMemory mem;
     uint32_t set_index;
 
     int w, h;
@@ -208,7 +203,7 @@ public:
     dmat3 normal_matrix;
   };
 
-  GltfLoader(Instance &instance, bool apply_transforms = true) : m_instance(&instance)
+  GltfLoader(Core::Instance &instance, bool apply_transforms = true) : m_instance(&instance)
   {
     m_process_config.apply_transforms = apply_transforms;
 
@@ -245,7 +240,7 @@ public:
     float zfar = 0.0f;  // 0 if unspecified
     bool valid = false;
 
-    PerspectiveCamera to_camera(float aspect = 1.0f) const { return PerspectiveCamera(position, yaw, pitch, yfov, znear, zfar, aspect); }
+    Math::PerspectiveCamera to_camera(float aspect = 1.0f) const { return {position, yaw, pitch, yfov, znear, zfar, aspect}; }
   };
 
   void load_nodes(const tg3_model* model);
@@ -295,8 +290,6 @@ public:
 
   const AABB &aabb() const { return m_aabb; }
 
-  using SceneStats = ::SceneStats;
-
   SceneStats scene_stats();
 
   void export_vertices_indexes(char* dst_vertex, char* dst_index, char* dst_attributes = nullptr);
@@ -307,8 +300,6 @@ public:
 
   void export_indexes(char* data);
   void export_attributes(char* data);
-
-  using PrimitiveInfo = ::PrimitiveInfo;
 
   void export_primitive_infos(char* data);
 
@@ -370,7 +361,7 @@ private:
   VkDeviceSize m_storage_buffer_alignment_mask;
 
   VkHandle<VkBuffer> m_buffer;
-  Allocator::OwnedMemory m_buffer_mem;
+  Core::Allocator::OwnedMemory m_buffer_mem;
 
   AABB m_aabb;
 
@@ -500,5 +491,7 @@ void GltfLoader::load_attribute(const tg3_model* mdl, const tg3_accessor* acc, c
     }
   }
 }
+
+} // namespace Vroum3d::Pbr
 
 #endif

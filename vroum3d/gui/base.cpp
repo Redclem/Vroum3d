@@ -1,10 +1,10 @@
 #include "base.h"
 
-#include "../../ext/stb_image.h"
 #include "../core/objects.h"
 #include "../core/pipeline_info.h"
 #include "../core/vkutil.h"
 #include "../math/vec.hpp"
+#include "../volk_wrapper.h"
 #include "element.h"
 
 #include <SDL3/SDL_keyboard.h>
@@ -21,6 +21,7 @@
 #include <vulkan/vulkan_core.h>
 
 using namespace Vroum3d::Gui;
+using namespace Vroum3d::Core;
 
 struct GuiPipelineInfo : public RenderPipelineInformation
 {
@@ -159,13 +160,8 @@ void Base::init()
 
   vk_check(vkCreateBuffer(m_device, &bnfo, nullptr, &m_buffer));
 
-  VkMemoryRequirements bmr;
-  vkGetBufferMemoryRequirements(m_device, m_buffer, &bmr);
-
-  m_buffer_mem = m_instance->allocate(bmr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  m_buffer_mem = m_instance->allocate_bind(m_buffer, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
   m_mapped_buffer_ptr = instance()->map(m_buffer_mem);
-
-  vk_check(vkBindBufferMemory(device(), m_buffer, m_buffer_mem.memory(), m_buffer_mem.offset()));
 
   Buffer buf(*m_instance, buffer_upl_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
 
@@ -378,67 +374,65 @@ bool Base::handle_event(const SDL_Event &ev)
 {
   switch(ev.type)
   {
-  case SDL_EVENT_WINDOW_RESIZED:
-    arrange();
-    return false;
+  case SDL_EVENT_WINDOW_RESIZED: arrange(); return false;
 
   case SDL_EVENT_MOUSE_MOTION:
-  {
-    Point pos{ev.motion.x, ev.motion.y};
-    update_hovered_element(pos);
-    Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
-    if(target)
-      return target->on_event(Event{Event::MouseMove{pos, {ev.motion.xrel, ev.motion.yrel}}});
-    return false;
-  }
+    {
+      Point pos{ev.motion.x, ev.motion.y};
+      update_hovered_element(pos);
+      Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
+      if(target)
+        return target->on_event(Event{Event::MouseMove{pos, {ev.motion.xrel, ev.motion.yrel}}});
+      return false;
+    }
 
   case SDL_EVENT_MOUSE_BUTTON_DOWN:
-  {
-    Point pos{ev.button.x, ev.button.y};
-    update_hovered_element(pos);
-    m_active_elem = m_hovered_elem;
-    set_text_focus((m_hovered_elem && m_hovered_elem->wants_text_input()) ? m_hovered_elem : nullptr);
-    if(m_active_elem)
-      return m_active_elem->on_event(Event{Event::MouseButton{pos, ev.button.button, true, ev.button.clicks}});
-    return false;
-  }
+    {
+      Point pos{ev.button.x, ev.button.y};
+      update_hovered_element(pos);
+      m_active_elem = m_hovered_elem;
+      set_text_focus((m_hovered_elem && m_hovered_elem->wants_text_input()) ? m_hovered_elem : nullptr);
+      if(m_active_elem)
+        return m_active_elem->on_event(Event{Event::MouseButton{pos, ev.button.button, true, ev.button.clicks}});
+      return false;
+    }
 
   case SDL_EVENT_MOUSE_BUTTON_UP:
-  {
-    Point pos{ev.button.x, ev.button.y};
-    Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
-    bool handled = false;
-    if(target)
-      handled = target->on_event(Event{Event::MouseButton{pos, ev.button.button, false, ev.button.clicks}});
-    m_active_elem = nullptr;
-    update_hovered_element(pos);
-    return handled;
-  }
+    {
+      Point pos{ev.button.x, ev.button.y};
+      Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
+      bool handled = false;
+      if(target)
+        handled = target->on_event(Event{Event::MouseButton{pos, ev.button.button, false, ev.button.clicks}});
+      m_active_elem = nullptr;
+      update_hovered_element(pos);
+      return handled;
+    }
 
   case SDL_EVENT_MOUSE_WHEEL:
-  {
-    Point pos{ev.wheel.mouse_x, ev.wheel.mouse_y};
-    update_hovered_element(pos);
-    if(m_hovered_elem)
-      return m_hovered_elem->on_event(Event{Event::Scroll{pos, {ev.wheel.x, ev.wheel.y}}});
-    return false;
-  }
+    {
+      Point pos{ev.wheel.mouse_x, ev.wheel.mouse_y};
+      update_hovered_element(pos);
+      if(m_hovered_elem)
+        return m_hovered_elem->on_event(Event{Event::Scroll{pos, {ev.wheel.x, ev.wheel.y}}});
+      return false;
+    }
 
   case SDL_EVENT_KEY_DOWN:
   case SDL_EVENT_KEY_UP:
-  {
-    Element* target = m_text_focus_elem ? m_text_focus_elem : (m_active_elem ? m_active_elem : m_hovered_elem);
-    if(target)
-      return target->on_event(Event{Event::Key{ev.key.key, ev.key.mod, ev.type == SDL_EVENT_KEY_DOWN}});
-    return false;
-  }
+    {
+      Element* target = m_text_focus_elem ? m_text_focus_elem : (m_active_elem ? m_active_elem : m_hovered_elem);
+      if(target)
+        return target->on_event(Event{Event::Key{ev.key.key, ev.key.mod, ev.type == SDL_EVENT_KEY_DOWN}});
+      return false;
+    }
 
   case SDL_EVENT_TEXT_INPUT:
-  {
-    if(m_text_focus_elem)
-      return m_text_focus_elem->on_event(Event{Event::TextInput{ev.text.text}});
-    return false;
-  }
+    {
+      if(m_text_focus_elem)
+        return m_text_focus_elem->on_event(Event{Event::TextInput{ev.text.text}});
+      return false;
+    }
 
   default: return false;
   }
@@ -527,12 +521,7 @@ VkDeviceSize Base::load_textures(std::vector<StbiPtr> &textures)
 
     vk_check(vkCreateImage(m_device, &imnfo, nullptr, &tex.img));
 
-    VkMemoryRequirements imr;
-    vkGetImageMemoryRequirements(m_device, tex.img, &imr);
-
-    tex.mem = m_instance->allocate(imr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    vk_check(vkBindImageMemory(device(), tex.img, tex.mem.memory(), tex.mem.offset()));
-
+    tex.mem = m_instance->allocate_bind(tex.img, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
     VkImageViewCreateInfo vnfo{
       VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, tex.img, VK_IMAGE_VIEW_TYPE_2D, tex.format, vkutil::components_id, vkutil::color_subres_plain};
@@ -573,12 +562,12 @@ void Base::write_texture_upload_commands(CommandBuffer &cmd_buffer, const std::v
       imb[0].image = imb[1].image = tex.img;
 
       di.pImageMemoryBarriers = &imb[0];
-      cmd_buffer.cmd<vkCmdPipelineBarrier2>(&di);
+      cmd_buffer.cmd(vkCmdPipelineBarrier2, &di);
 
-      cmd_buffer.cmd<vkCmdCopyBufferToImage>(upl_buffer, tex.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+      cmd_buffer.cmd(vkCmdCopyBufferToImage, upl_buffer, tex.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
 
       di.pImageMemoryBarriers = &imb[1];
-      cmd_buffer.cmd<vkCmdPipelineBarrier2>(&di);
+      cmd_buffer.cmd(vkCmdPipelineBarrier2, &di);
 
       mri++;
     }
@@ -615,12 +604,7 @@ VkDeviceSize Base::load_font_bitmaps(std::vector<Base::font_bitmap_t> &bitmaps)
 
     vk_check(vkCreateImage(m_device, &imnfo, nullptr, &font.img));
 
-    VkMemoryRequirements imr;
-    vkGetImageMemoryRequirements(m_device, font.img, &imr);
-
-    font.mem = m_instance->allocate(imr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    vk_check(vkBindImageMemory(device(), font.img, font.mem.memory(), font.mem.offset()));
-
+    font.mem = m_instance->allocate_bind(font.img, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
     VkImageViewCreateInfo vnfo{
       VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, font.img, VK_IMAGE_VIEW_TYPE_2D, format, vkutil::components_id, vkutil::color_subres_plain};
@@ -638,6 +622,7 @@ VkDeviceSize Base::load_font_bitmaps(std::vector<Base::font_bitmap_t> &bitmaps)
 void Base::write_font_upload_commands(CommandBuffer &cmd_buffer, const std::vector<Base::font_bitmap_t> &bitmaps, char* dt, VkBuffer upl_buffer, VkDeviceSize ofs)
 {
   dt += ofs;
+
   std::array<VkImageMemoryBarrier2, 2> imb{
     {{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 0, VK_NULL_HANDLE, vkutil::color_subres_plain},
@@ -662,12 +647,12 @@ void Base::write_font_upload_commands(CommandBuffer &cmd_buffer, const std::vect
       imb[0].image = imb[1].image = font.img;
 
       di.pImageMemoryBarriers = &imb[0];
-      cmd_buffer.cmd<vkCmdPipelineBarrier2>(&di);
+      cmd_buffer.cmd(vkCmdPipelineBarrier2, &di);
 
-      cmd_buffer.cmd<vkCmdCopyBufferToImage>(upl_buffer, font.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+      cmd_buffer.cmd(vkCmdCopyBufferToImage, upl_buffer, font.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
 
       di.pImageMemoryBarriers = &imb[1];
-      cmd_buffer.cmd<vkCmdPipelineBarrier2>(&di);
+      cmd_buffer.cmd(vkCmdPipelineBarrier2, &di);
 
       mri++;
     }

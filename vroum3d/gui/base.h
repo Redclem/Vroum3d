@@ -1,18 +1,19 @@
 #ifndef VROUM3D_GUI_BASE_H_INCLUDED
 #define VROUM3D_GUI_BASE_H_INCLUDED
 
-#include "../../ext/stb_image.h"
+#include "../core/allocator.h"
 #include "../core/instance.h"
 #include "../core/objects.h"
 #include "../core/pipeline.h"
+#include "../volk_wrapper.h"
 #include "bitmap.hpp"
 #include "common.h"
 #include "font.h"
 
 #include <SDL3/SDL_events.h>
 #include <map>
+#include <stb_image.h>
 #include <string_view>
-#include <vulkan/vulkan_core.h>
 
 namespace Vroum3d::Gui
 {
@@ -44,7 +45,7 @@ public:
   /** Get required buffer size for this element
    * Does not include child elements!
    * Should be constant or at least fixed after init */
-  virtual VkDeviceSize buffer_size() const { return c_buffer_size; };
+  constexpr virtual VkDeviceSize buffer_size() const { return c_buffer_size; };
 
   /** Init Element :
    * - Call ancestor's init function (including if deriving directly from Element !)
@@ -267,15 +268,13 @@ public:
   bool is_text_focused() const;
 };
 
-using namespace Core;
-
 class Base : public AssignDestroy<Base> {
 public:
   struct Texture
   {
     VkHandle<VkImage> img;
     VkHandle<VkImageView> view;
-    Allocator::OwnedMemory mem;
+    Core::Allocator::OwnedMemory mem;
 
     std::uint32_t w, h;
     std::uint32_t set_index;
@@ -286,7 +285,7 @@ public:
   {
     VkHandle<VkImage> img;
     VkHandle<VkImageView> view;
-    Allocator::OwnedMemory mem;
+    Core::Allocator::OwnedMemory mem;
 
     Font::atlas_glyphs_t glyphs;
     std::uint32_t set_index;
@@ -307,18 +306,18 @@ private:
   Element *m_hovered_elem = nullptr, *m_active_elem = nullptr, *m_text_focus_elem = nullptr;
   VkDeviceSize m_highlight_buffer_ofs = 0;
 
-  DisplayInstance* m_instance;
-  PipelineResource* m_pipe_res;
+  Core::DisplayInstance* m_instance;
+  Core::PipelineResource* m_pipe_res;
   VkDevice m_device;
 
   VkHandle<VkBuffer> m_buffer;
-  Allocator::OwnedMemory m_buffer_mem;
+  Core::Allocator::OwnedMemory m_buffer_mem;
   VkDeviceSize m_buffer_size = 0;
   char* m_mapped_buffer_ptr = nullptr;
   texture_container_t m_textures;
   font_container_t m_fonts;
 
-  Pipeline m_fill_pipe, m_textured_pipe, m_text_pipe;
+  Core::Pipeline m_fill_pipe, m_textured_pipe, m_text_pipe;
   RenderCommands m_render_commands;
   VkHandle<VkCommandPool> m_cmd_pool;
   std::vector<VkCommandBuffer> m_cmd_bufs;
@@ -338,7 +337,7 @@ public:
 
   font_ptr_t default_font() const { return m_default_font; }
 
-  Base(DisplayInstance &inst, PipelineResource &pr);
+  Base(Core::DisplayInstance &inst, Core::PipelineResource &pr);
 
   VkDevice device() const { return m_device; }
 
@@ -405,6 +404,7 @@ public:
 
 private:
   void update_hovered_element(Point pos);
+
   struct StbiDeleter
   {
     void operator()(unsigned char* ptr) { stbi_image_free(ptr); }
@@ -417,12 +417,12 @@ private:
   void create_descriptor_set();
 
   VkDeviceSize load_textures(std::vector<StbiPtr> &textures);
-  void write_texture_upload_commands(CommandBuffer &cmd_buffer, const std::vector<StbiPtr> &textures, char* dt, VkBuffer upl_buffer, VkDeviceSize ofs);
+  void write_texture_upload_commands(Core::CommandBuffer &cmd_buffer, const std::vector<StbiPtr> &textures, char* dt, VkBuffer upl_buffer, VkDeviceSize ofs);
 
   using font_bitmap_t = Bitmap<uint8_t>;
 
   VkDeviceSize load_font_bitmaps(std::vector<font_bitmap_t> &bitmaps);
-  void write_font_upload_commands(CommandBuffer &cmd_buffer, const std::vector<font_bitmap_t> &bitmaps, char* dt, VkBuffer upl_buffer, VkDeviceSize ofs);
+  void write_font_upload_commands(Core::CommandBuffer &cmd_buffer, const std::vector<font_bitmap_t> &bitmaps, char* dt, VkBuffer upl_buffer, VkDeviceSize ofs);
 };
 
 } // namespace Vroum3d::Gui

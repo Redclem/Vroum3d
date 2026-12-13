@@ -1,6 +1,7 @@
 #ifndef VROUM3D_GUI_COMMON_H_INCLUDED
 #define VROUM3D_GUI_COMMON_H_INCLUDED
 
+#include "../volk_wrapper.h"
 #include "../math/vec.hpp"
 
 #include <array>
@@ -8,7 +9,6 @@
 #include <string_view>
 #include <variant>
 #include <vector>
-#include <vulkan/vulkan.h>
 
 namespace Vroum3d::Gui
 {

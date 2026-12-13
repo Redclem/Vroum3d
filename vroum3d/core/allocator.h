@@ -2,6 +2,7 @@
 #define VROUM3D_CORE_ALLOCATOR_H_INCLUDED
 
 #include "../bag.hpp"
+#include "../volk_wrapper.h"
 #include "vkutil.h"
 
 #include <array>
@@ -14,7 +15,6 @@
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
-#include <vulkan/vulkan.h>
 #include <vulkan/vulkan_core.h>
 
 namespace Vroum3d::Core
@@ -33,18 +33,12 @@ public:
   static std::uint32_t int_log2(VkDeviceSize x)
   {
     std::uint32_t log(0);
-    if(x >= (1ull << 32))
-      log |= 32, x >>= 32;
-    if(x >= (1ull << 16))
-      log |= 16ull, x >>= 16;
-    if(x >= (1ull << 8))
-      log |= 8, x >>= 8;
-    if(x >= (1ull << 4))
-      log |= 4, x >>= 4;
-    if(x >= (1ull << 2))
-      log |= 2, x >>= 2;
-    if(x >= (1ull << 1))
-      log |= 1ull, x >>= 1;
+    if(x >= (1ull << 32)) log |= 32, x >>= 32;
+    if(x >= (1ull << 16)) log |= 16ull, x >>= 16;
+    if(x >= (1ull << 8)) log |= 8, x >>= 8;
+    if(x >= (1ull << 4)) log |= 4, x >>= 4;
+    if(x >= (1ull << 2)) log |= 2, x >>= 2;
+    if(x >= (1ull << 1)) log |= 1ull, x >>= 1;
 
     return log;
   }
@@ -52,18 +46,12 @@ public:
   static std::uint32_t fsb(uint64_t a)
   {
     int l(0);
-    if((a & 0xFFFFFFFF) == 0)
-      l |= 32, a >>= 32;
-    if((a & 0xFFFF) == 0)
-      l |= 16, a >>= 16;
-    if((a & 0xFF) == 0)
-      l |= 8, a >>= 8;
-    if((a & 0xF) == 0)
-      l |= 4, a >>= 4;
-    if((a & 0x3) == 0)
-      l |= 2, a >>= 2;
-    if((a & 0x1) == 0)
-      l |= 1, a >>= 1;
+    if((a & 0xFFFFFFFF) == 0) l |= 32, a >>= 32;
+    if((a & 0xFFFF) == 0) l |= 16, a >>= 16;
+    if((a & 0xFF) == 0) l |= 8, a >>= 8;
+    if((a & 0xF) == 0) l |= 4, a >>= 4;
+    if((a & 0x3) == 0) l |= 2, a >>= 2;
+    if((a & 0x1) == 0) l |= 1, a >>= 1;
     return l;
   }
 
@@ -169,8 +157,7 @@ private:
     void unset_free_flag(const addr_t &addr)
     {
       sec_bins[addr.first].free &= ~(1ull << addr.second);
-      if(!sec_bins[addr.first].free)
-        free &= ~(1ull << addr.first);
+      if(!sec_bins[addr.first].free) free &= ~(1ull << addr.first);
     }
   };
 
@@ -183,8 +170,13 @@ private:
   prim_bins_t m_prim_bins;
   block_bag_t m_bag;
 
-  // Only call when associated memory index is empty. Returns a new block allocated through vk without inserting it in the pools.
-  block_ptr_t allocate_device_block(std::uint32_t index);
+  bool m_enable_device_address = false;
+
+  // Only call when associated memory index is empty. Returns a new block allocated in a new device block without inserting it in the pools.
+  block_ptr_t allocate_fresh_block(std::uint32_t index);
+
+  // Allocate device block with given index and size
+  device_block_ptr_t allocate_device_block(std::uint32_t index, VkDeviceSize size = c_largest_block_size, void* pnext = nullptr);
 
   void free_device_block(device_block_ptr_t block);
 
@@ -221,9 +213,10 @@ private:
   // Remove block from list of free blocks of its pool
   void remove_free_list(block_ptr_t removed);
 
-  // Map
 
 public:
+  void set_device_address_enabled(bool enabled = true) { m_enable_device_address = enabled; }
+
   // Raw Allocated Memory handle, exposing block property access
   class AllocatedMemory : block_ptr_t {
     friend Allocator;
@@ -262,12 +255,14 @@ public:
 
   /** Allocate memory with given index, size, alignment. Use find_mem_index to easily determine memory index
    * On vulkan exception in memory allocation, state is unchanged.
+   *
+   * for image or buffer allocation, prefer allocate_bind methods that handle binding and dedicated allocations.
    * */
   [[nodiscard]]
   allocated_memory_t allocate(std::uint32_t mem_idx, VkDeviceSize s, VkDeviceSize alignment = 1)
   {
-    if constexpr(debug)
-      check(s <= c_largest_block_size);
+    if(s >= c_largest_block_size) return allocate_dedicated(mem_idx, s);
+
     return allocate_inner(mem_idx, s, alignment);
   }
 
@@ -275,8 +270,25 @@ public:
    */
   [[nodiscard]]
   allocated_memory_t allocate(const VkMemoryRequirements &mr, VkMemoryPropertyFlags mf)
+  { return allocate(find_mem_index(mr, mf), mr.size, mr.alignment); }
+
+  /** Allocate dedicated memory */
+  [[nodiscard]]
+  allocated_memory_t allocate_dedicated(uint32_t mem_idx, VkDeviceSize s, void* pnext = nullptr);
+
+  [[nodiscard]]
+  allocated_memory_t allocate_dedicated(const VkMemoryRequirements &mr, VkMemoryPropertyFlags mf, void* pnext = nullptr)
+  { return allocate_dedicated(find_mem_index(mr, mf), mr.size, pnext); }
+
+  void free_dedicated(block_ptr_t b);
+
+  /** Flush mapped memory.
+   * Already checks if memory is coherent to avoid superfluous API calls.*/
+  void flush(block_ptr_t block)
   {
-    return allocate_inner(find_mem_index(mr, mf), mr.size, mr.alignment);
+    if(block->device_memory_block->coherent) return;
+
+    flush_inner(block);
   }
 
   /** Map memory block to host memory (or compute pointer from already mapped) */
@@ -285,22 +297,11 @@ public:
   /** Unmap memory block */
   void unmap(block_ptr_t block);
 
-  /** Flush mapped memory.
-   * Already checks if memory is coherent to avoid superfluous API calls.*/
-  void flush(block_ptr_t block)
-  {
-    if(block->device_memory_block->coherent)
-      return;
-
-    flush_inner(block);
-  }
-
   /** Invalidate mapped memory.
    * Already checks if memory is coherent to avoid superfluous API calls.*/
   void invalidate(block_ptr_t block)
   {
-    if(block->device_memory_block->coherent)
-      return;
+    if(block->device_memory_block->coherent) return;
     invalidate_inner(block);
   }
 
@@ -363,8 +364,7 @@ public:
   // Free memory
   void free(allocated_memory_t am)
   {
-    if(am)
-      free(am.base());
+    if(am) free(am.base());
   }
 
   // Free memory
@@ -379,8 +379,7 @@ public:
 
   void free(const owned_memory_t &om)
   {
-    if(om)
-      free(om.base());
+    if(om) free(om.base());
   }
 
   VkDevice device() const { return m_device; }
@@ -394,8 +393,7 @@ public:
     std::uint32_t bit(1);
     for(std::uint32_t idx(0); idx != m_mem_props.memoryTypeCount; ++idx)
     {
-      if(bit & mr.memoryTypeBits && (props & m_mem_props.memoryTypes[idx].propertyFlags) == props)
-        return idx;
+      if(bit & mr.memoryTypeBits && (props & m_mem_props.memoryTypes[idx].propertyFlags) == props) return idx;
     }
 
     throw std::runtime_error("No matching memory type");
@@ -407,27 +405,59 @@ public:
 
   /** Allocate & bind for given objects w/ offset */
   [[nodiscard]]
-  allocated_memory_t allocate_bind(VkBuffer buffer, VkMemoryPropertyFlags props, VkDeviceSize alignment)
+  allocated_memory_t allocate_bind(VkBuffer buffer, VkMemoryPropertyFlags props, VkDeviceSize alignment = 1)
   {
-    VkMemoryRequirements mr;
-    vkGetBufferMemoryRequirements(device(), buffer, &mr);
+    VkBufferMemoryRequirementsInfo2 bmri{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2, nullptr, buffer};
 
-    mr.alignment = std::max(mr.alignment, alignment);
+    VkMemoryDedicatedRequirements mdr{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, nullptr, 0, 0};
 
-    auto mem = allocate(mr, props);
+    VkMemoryRequirements2 mr{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &mdr, {}};
+
+    vkGetBufferMemoryRequirements2(device(), &bmri, &mr);
+
+    allocated_memory_t mem;
+
+    if(mdr.requiresDedicatedAllocation || mdr.prefersDedicatedAllocation)
+    {
+      VkMemoryDedicatedAllocateInfo dai{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, VK_NULL_HANDLE, buffer};
+
+      mem = allocate_dedicated(mr.memoryRequirements, props, &dai);
+    }
+    else
+    {
+      mr.memoryRequirements.alignment = std::max(mr.memoryRequirements.alignment, alignment);
+
+      mem = allocate(mr.memoryRequirements, props);
+    }
     vkBindBufferMemory(device(), buffer, mem.memory(), mem.offset());
 
     return mem;
   }
 
-  /** Allocate & bind for given objects */
   [[nodiscard]]
   allocated_memory_t allocate_bind(VkImage image, VkMemoryPropertyFlags props)
   {
-    VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(device(), image, &mr);
+    VkImageMemoryRequirementsInfo2 imri{VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, nullptr, image};
 
-    auto mem = allocate(mr, props);
+    VkMemoryDedicatedRequirements mdr{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, nullptr, 0, 0};
+
+    VkMemoryRequirements2 mr{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &mdr, {}};
+
+    vkGetImageMemoryRequirements2(device(), &imri, &mr);
+
+    allocated_memory_t mem;
+
+    if(mdr.requiresDedicatedAllocation == VK_TRUE || mdr.prefersDedicatedAllocation == VK_TRUE)
+    {
+      VkMemoryDedicatedAllocateInfo dai{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, image, VK_NULL_HANDLE};
+
+      mem = allocate_dedicated(mr.memoryRequirements, props, &dai);
+    }
+    else
+    {
+      mem = allocate(mr.memoryRequirements, props);
+    }
+
     vkBindImageMemory(device(), image, mem.memory(), mem.offset());
 
     return mem;

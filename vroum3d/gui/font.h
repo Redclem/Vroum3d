@@ -1,7 +1,6 @@
 #ifndef VROUM3D_GUI_FONT_H_INCLUDED
 #define VROUM3D_GUI_FONT_H_INCLUDED
 
-#include "../../ext/stb_truetype.h"
 #include "../math/vec.hpp"
 #include "../utility.h"
 #include "bitmap.hpp"
@@ -11,6 +10,7 @@
 #include <locale>
 #include <map>
 #include <memory>
+#include <stb_truetype.h>
 #include <string_view>
 #include <utility>
 

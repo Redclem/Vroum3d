@@ -1,6 +1,7 @@
 #include "element.h"
 
 #include "../core/vkutil.h"
+#include "../volk_wrapper.h"
 #include "base.h"
 #include "common.h"
 
@@ -9,7 +10,6 @@
 #include <algorithm>
 #include <cassert>
 #include <numeric>
-#include <vulkan/vulkan_core.h>
 
 using namespace Vroum3d::Gui;
 
@@ -50,12 +50,12 @@ void Frame::record_render_commands(RenderCommands &rc)
   frame_render(rc, m_buffer_offset + Element::c_buffer_size, m_color);
 }
 
-void Image::init()
+void Vroum3d::Gui::Image::init()
 {
   Element::init();
 }
 
-void Image::upload_buffer(char* buffer_data_ptr)
+void Vroum3d::Gui::Image::upload_buffer(char* buffer_data_ptr)
 {
   RenderData &rd = *reinterpret_cast<RenderData*>(buffer_data_ptr + Element::c_buffer_size + m_buffer_offset);
 
@@ -67,12 +67,12 @@ void Image::upload_buffer(char* buffer_data_ptr)
                 {points[2], m_texture_offset + m_texture_extent}}};
 }
 
-void Image::record_render_commands(RenderCommands &rc)
+void Vroum3d::Gui::Image::record_render_commands(RenderCommands &rc)
 {
   rc.texture(m_buffer_offset + Element::c_buffer_size, 4, m_texture->set_index);
 }
 
-void Image::arrange()
+void Vroum3d::Gui::Image::arrange()
 {
   auto w = m_texture->w, h = m_texture->h;
 
@@ -347,16 +347,12 @@ void ProgressBar::upload_buffer(char* buffer_data_ptr)
 
   switch(m_direction)
   {
-  case FillDirection::LeftToRight:
-    fill_rect.w = inner.w * t;
-    break;
+  case FillDirection::LeftToRight: fill_rect.w = inner.w * t; break;
   case FillDirection::RightToLeft:
     fill_rect.x = inner.x + inner.w * (1.0f - t);
     fill_rect.w = inner.w * t;
     break;
-  case FillDirection::TopToBottom:
-    fill_rect.h = inner.h * t;
-    break;
+  case FillDirection::TopToBottom: fill_rect.h = inner.h * t; break;
   case FillDirection::BottomToTop:
     fill_rect.y = inner.y + inner.h * (1.0f - t);
     fill_rect.h = inner.h * t;
@@ -825,18 +821,10 @@ bool TextEntry::on_event(const Event &ev)
           m_on_change(m_text);
       }
       return true;
-    case SDLK_LEFT:
-      m_cursor_pos = prev_utf8_pos(m_cursor_pos);
-      return true;
-    case SDLK_RIGHT:
-      m_cursor_pos = next_utf8_pos(m_cursor_pos);
-      return true;
-    case SDLK_HOME:
-      m_cursor_pos = 0;
-      return true;
-    case SDLK_END:
-      m_cursor_pos = m_text.size();
-      return true;
+    case SDLK_LEFT: m_cursor_pos = prev_utf8_pos(m_cursor_pos); return true;
+    case SDLK_RIGHT: m_cursor_pos = next_utf8_pos(m_cursor_pos); return true;
+    case SDLK_HOME: m_cursor_pos = 0; return true;
+    case SDLK_END: m_cursor_pos = m_text.size(); return true;
     case SDLK_RETURN:
     case SDLK_KP_ENTER:
       if(m_on_submit)
