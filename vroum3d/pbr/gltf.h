@@ -32,6 +32,8 @@ namespace Vroum3d::Pbr
 #include <ktx.h>
 #include <ktxvulkan.h>
 
+class ModelAsset;
+
 class GltfLoader : public NonCopyable {
 
 public:
@@ -203,6 +205,15 @@ public:
   {
     dmat4 matrix;
     dmat3 normal_matrix;
+    mat4 local_matrix = mat4::identity();
+    mat3 local_normal_matrix = mat3::identity();
+    vec3 translation{0.0f, 0.0f, 0.0f};
+    vec4 rotation{0.0f, 0.0f, 0.0f, 1.0f};
+    vec3 scale{1.0f, 1.0f, 1.0f};
+    int32_t parent = -1;
+    int32_t mesh_index = -1;
+    bool has_matrix = false;
+    std::vector<uint32_t> children;
   };
 
   GltfLoader(Core::Instance &instance, bool apply_transforms = true) : m_instance(&instance)
@@ -279,6 +290,9 @@ public:
   void destroy();
 
   void upload(bool images_only = false);
+
+  /** Transfer uploaded GPU resources and scene metadata into a standalone ModelAsset, resetting this loader. */
+  ModelAsset release_to_model_asset();
 
   void write_texture_set(VkDescriptorSet ds, uint32_t binding);
   void write_samplers_set(VkDescriptorSet ds, uint32_t binding);

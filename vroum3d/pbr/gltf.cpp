@@ -92,7 +92,7 @@ void GltfLoader::extract_lights_and_cameras(const tg3_model* model)
 
       CameraInfo info;
       info.position = vec3(float(p_world.x), float(p_world.y), float(p_world.z));
-      info.pitch = std::asin(std::clamp(-fwd.y, -1.0f, 1.0f));
+      info.pitch = std::asin(std::clamp(fwd.y, -1.0f, 1.0f));
       info.yaw = std::atan2(fwd.x, -fwd.z);
       info.valid = true;
 
@@ -187,7 +187,17 @@ void GltfLoader::load_nodes(const tg3_model* model)
   for(uint32_t nde(0); nde != model->nodes_count; ++nde)
   {
     auto &node = model->nodes[nde];
-    for(auto child = node.children, end = node.children + node.children_count; child != end; ++child) ischild[*child] = true;
+    m_nodes[nde].translation = vec3(float(node.translation[0]), float(node.translation[1]), float(node.translation[2]));
+    m_nodes[nde].rotation = vec4(float(node.rotation[0]), float(node.rotation[1]), float(node.rotation[2]), float(node.rotation[3]));
+    m_nodes[nde].scale = vec3(float(node.scale[0]), float(node.scale[1]), float(node.scale[2]));
+    m_nodes[nde].mesh_index = node.mesh;
+    m_nodes[nde].children.reserve(node.children_count);
+    for(auto child = node.children, end = node.children + node.children_count; child != end; ++child)
+    {
+      ischild[*child] = true;
+      m_nodes[*child].parent = int32_t(nde);
+      m_nodes[nde].children.push_back(uint32_t(*child));
+    }
   }
 
   auto compute_node = [&](auto cn, int32_t nde, const dmat4 &transform, const dmat3 &normal_transform) {
@@ -197,15 +207,19 @@ void GltfLoader::load_nodes(const tg3_model* model)
 
     static_assert(sizeof(node.matrix) == sizeof(mat<double, 4>));
 
-    dmat4 mat = transpose(*reinterpret_cast<const dmat4*>(node.matrix));
+    dmat4 mat = *reinterpret_cast<const dmat4*>(node.matrix);
 
     mat = dmat4(scale(dvec3(node.scale[0], node.scale[1], node.scale[2]))) * mat;
     mat = dmat4(quater_rotate(node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3])) * mat;
 
     dmat3 norm_mat = associated_normal_transform(dmat3(mat));
-    norm_mat = normal_transform * norm_mat;
     mat = translate(Math::generic_vec3<double>(node.translation[0], node.translation[1], node.translation[2])) * mat;
 
+    m_nodes[nde].local_matrix = mat4(mat);
+    m_nodes[nde].local_normal_matrix = mat3(norm_mat);
+    m_nodes[nde].has_matrix = (node.has_matrix != 0);
+
+    norm_mat = normal_transform * norm_mat;
     mat = transform * mat;
 
     m_nodes[nde].matrix = mat;

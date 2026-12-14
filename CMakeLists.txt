@@ -120,6 +120,9 @@ add_library(vroum3d STATIC
 
   vroum3d/pbr/geometry_processor.cpp
   vroum3d/pbr/gltf.cpp
+  vroum3d/pbr/model_asset.cpp
+  vroum3d/pbr/pbr_renderer.cpp
+  vroum3d/pbr/scene.cpp
 
   vroum3d/raytracing/pipeline.cpp
   vroum3d/raytracing/acceleration_structure.cpp
@@ -217,6 +220,7 @@ if(VROUM3D_EXAMPLES)
   add_example(bench_allocator)
   add_example(accel_struct)
   add_example(ray_query)
+  add_example(pbr_scene)
 
   set(VROUM3D_SHADERS ON)
 endif()
@@ -261,6 +265,7 @@ if(VROUM3D_TESTS)
   add_exec_test(submit_semaphore)
   add_exec_test(gui_elements)
   add_exec_test(geometry_processor)
+  add_exec_test(pbr_scene)
 
   set(VROUM3D_SHADERS ON)
 endif()

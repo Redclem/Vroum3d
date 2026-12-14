@@ -63,3 +63,9 @@ struct VisibleDraw
   uint cluster_id;
   uint lod_level;
 };
+
+struct ClusterInstancePair
+{
+  uint cluster_id;
+  uint instance_id;
+};

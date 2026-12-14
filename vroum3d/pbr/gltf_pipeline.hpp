@@ -1,6 +1,7 @@
 #ifndef VROUM3D_PBR_GLTF_PIPELINE_HPP_INCLUDED
 #define VROUM3D_PBR_GLTF_PIPELINE_HPP_INCLUDED
 
+#include "../core/instance_info.hpp"
 #include "../core/pipeline.h"
 #include "../core/pipeline_info.h"
 #include "../math/mat.hpp"
@@ -12,6 +13,51 @@
 
 namespace Vroum3d::Pbr
 {
+
+template<typename BaseInstanceInfo = Core::DisplayInstanceInfo<>>
+struct InstanceInfo : BaseInstanceInfo
+{
+  using base_ii_t = BaseInstanceInfo;
+  using base_ii_t::base_ii_t;
+
+  using base_ii_t::m_Features2, base_ii_t::m_Vulkan12Features, base_ii_t::m_Vulkan13Features, base_ii_t::add_device_pnext;
+
+  InstanceInfo() {}
+
+  VkImageUsageFlags depth_image_additional_usage() const { return VK_IMAGE_USAGE_SAMPLED_BIT; }
+
+  int64_t rate_physical_device(VkPhysicalDevice pdev)
+  {
+    auto score = base_ii_t::rate_physical_device(pdev);
+
+    if(m_Features2.features.multiDrawIndirect != VK_TRUE)
+      return -1;
+    if(m_Features2.features.drawIndirectFirstInstance != VK_TRUE)
+      return -1;
+    if(m_Vulkan12Features.scalarBlockLayout != VK_TRUE)
+      return -1;
+    if(m_Vulkan12Features.drawIndirectCount != VK_TRUE)
+      return -1;
+    if(m_Vulkan13Features.shaderDemoteToHelperInvocation != VK_TRUE)
+      return -1;
+
+    return score;
+  }
+
+  void build_device_pnext()
+  {
+    base_ii_t::build_device_pnext();
+    m_Vulkan12Features.scalarBlockLayout = VK_TRUE;
+    m_Vulkan12Features.drawIndirectCount = VK_TRUE;
+    m_Vulkan13Features.shaderDemoteToHelperInvocation = VK_TRUE;
+
+    m_Features2 = {};
+    m_Features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    m_Features2.features.multiDrawIndirect = VK_TRUE;
+    m_Features2.features.drawIndirectFirstInstance = VK_TRUE;
+    add_device_pnext(&m_Features2);
+  }
+};
 
 struct GltfPipelineInfo;
 

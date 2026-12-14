@@ -102,6 +102,11 @@ layout(set = 0, binding = 13, scalar) readonly buffer u_hybrid_meta_buffer
   HybridInstanceMeta hybrid_meta[];
 };
 
+layout(set = 0, binding = 14, scalar) readonly buffer u_cluster_instance_pairs
+{
+  ClusterInstancePair pairs[];
+};
+
 float project_error(float err, vec3 local_center, float local_radius, mat4 M, float max_scale)
 {
   if(err >= 1e30) return 1e30;
@@ -189,7 +194,7 @@ bool is_hiz_occluded(vec3 world_center, float world_radius)
   return z_near < hiz_min;
 }
 
-void emit_draw(GpuCluster c, vec3 world_center)
+void emit_draw(GpuCluster c, uint inst_id, vec3 world_center)
 {
   if(c.alpha_mode == 2u)
   {
@@ -205,7 +210,7 @@ void emit_draw(GpuCluster c, vec3 world_center)
     blend_draws[blend_idx].vertexOffset = int(c.vertex_offset);
     blend_draws[blend_idx].firstInstance = vis_idx;
 
-    visible_draws[vis_idx].instance_id = c.instance_id;
+    visible_draws[vis_idx].instance_id = inst_id;
     visible_draws[vis_idx].cluster_id = c.cluster_id;
     visible_draws[vis_idx].lod_level = c.lod_level;
     return;
@@ -219,7 +224,7 @@ void emit_draw(GpuCluster c, vec3 world_center)
   draws[draw_idx].vertexOffset = int(c.vertex_offset);
   draws[draw_idx].firstInstance = draw_idx;
 
-  visible_draws[draw_idx].instance_id = c.instance_id;
+  visible_draws[draw_idx].instance_id = inst_id;
   visible_draws[draw_idx].cluster_id = c.cluster_id;
   visible_draws[draw_idx].lod_level = c.lod_level;
 }
@@ -234,8 +239,10 @@ void main()
     if(tid >= candidate_count) return;
 
     uint idx = candidate_clusters[tid];
-    GpuCluster c = clusters[idx];
-    InstanceInfo inst = instances[c.instance_id];
+    ClusterInstancePair pair = pairs[idx];
+    GpuCluster c = clusters[pair.cluster_id];
+    uint inst_id = pair.instance_id;
+    InstanceInfo inst = instances[inst_id];
     mat4 M = inst.transform;
 
     float sx = length(M[0].xyz);
@@ -248,15 +255,17 @@ void main()
 
     if(is_hiz_occluded(world_center, world_radius)) return;
 
-    emit_draw(c, world_center);
+    emit_draw(c, inst_id, world_center);
     return;
   }
 
   // Phase 1: full visibility pipeline across all clusters
   if(tid >= cull.cluster_count) return;
 
-  GpuCluster c = clusters[tid];
-  InstanceInfo inst = instances[c.instance_id];
+  ClusterInstancePair pair = pairs[tid];
+  GpuCluster c = clusters[pair.cluster_id];
+  uint inst_id = pair.instance_id;
+  InstanceInfo inst = instances[inst_id];
   mat4 M = inst.transform;
 
   float sx = length(M[0].xyz);
@@ -268,7 +277,7 @@ void main()
   // 0. Hybrid mesh-to-volume LoD handoff: cull all meshlets of this instance when beyond d_switch
   if((cull.flags & 32u) != 0u)
   {
-    HybridInstanceMeta hm = hybrid_meta[c.instance_id];
+    HybridInstanceMeta hm = hybrid_meta[inst_id];
     if(hm.proxy_id >= 0)
     {
       float d_switch = (hm.voxel_size_mip0 * max_scale * cull.lod_scale) / max(hm.switch_px_error, 1e-3);
@@ -323,5 +332,5 @@ void main()
     }
   }
 
-  emit_draw(c, world_center);
+  emit_draw(c, inst_id, world_center);
 }

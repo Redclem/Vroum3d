@@ -1,0 +1,66 @@
+#include <debug.h>
+#include <vroum3d.h>
+
+#include <cmath>
+
+using namespace Vroum3d;
+using namespace Vroum3d::Math;
+using namespace Vroum3d::Pbr;
+
+namespace
+{
+bool approx(float a, float b, float eps = 1e-4f)
+{
+  return std::abs(a - b) <= eps;
+}
+} // namespace
+
+int main(int, char*[])
+{
+  // Transform TRS -> mat4 and normal_mat3
+  Transform t;
+  t.translation = vec3(2.0f, 3.0f, 4.0f);
+  t.scale = vec3(2.0f, 1.0f, 1.0f);
+  mat4 m = t.to_mat4();
+  vec4 p = m * vec4(1.0f, 0.0f, 0.0f, 1.0f);
+  check(approx(p.x, 4.0f) && approx(p.y, 3.0f) && approx(p.z, 4.0f));
+
+  mat3 nm = t.to_normal_mat3();
+  check(approx(nm[0][0], 0.5f) && approx(nm[1][1], 1.0f) && approx(nm[2][2], 1.0f));
+
+  // PbrScene hierarchy & dirty propagation
+  PbrScene scene;
+  uint32_t root = scene.create_node(-1, Transform{{10.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}});
+  uint32_t child = scene.create_node(int32_t(root), Transform{{0.0f, 5.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}});
+  uint32_t grandchild = scene.create_node(int32_t(child), Transform{{0.0f, 0.0f, 2.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}});
+
+  scene.update_transforms();
+  vec4 gc_pos = scene.node(grandchild).world_matrix * vec4(0.0f, 0.0f, 0.0f, 1.0f);
+  check(approx(gc_pos.x, 10.0f) && approx(gc_pos.y, 5.0f) && approx(gc_pos.z, 2.0f));
+
+  // Moving root propagates dirty flag to child & grandchild
+  scene.set_node_translation(root, {20.0f, 0.0f, 0.0f});
+  check(scene.node(root).dirty && scene.node(child).dirty && scene.node(grandchild).dirty);
+  scene.update_transforms();
+  gc_pos = scene.node(grandchild).world_matrix * vec4(0.0f, 0.0f, 0.0f, 1.0f);
+  check(approx(gc_pos.x, 20.0f) && approx(gc_pos.y, 5.0f) && approx(gc_pos.z, 2.0f));
+
+  // Re-parenting grandchild directly to root removes child's translation
+  scene.set_parent(grandchild, int32_t(root));
+  scene.update_transforms();
+  gc_pos = scene.node(grandchild).world_matrix * vec4(0.0f, 0.0f, 0.0f, 1.0f);
+  check(approx(gc_pos.x, 20.0f) && approx(gc_pos.y, 0.0f) && approx(gc_pos.z, 2.0f));
+
+  // Default ModelAsset is invalid and safely movable
+  ModelAsset empty_asset;
+  check(!empty_asset.valid());
+  ModelAsset moved_asset = std::move(empty_asset);
+  check(!moved_asset.valid());
+
+  // ClusterInstancePair layout matches GLSL
+  static_assert(sizeof(ClusterInstancePair) == 8);
+  check(scene.total_cluster_pairs() == 0);
+  check(scene.total_primitive_instances() == 0);
+
+  return 0;
+}

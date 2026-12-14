@@ -88,6 +88,14 @@ struct GpuCluster
 
 static_assert(sizeof(GpuCluster) == 112);
 
+struct ClusterInstancePair
+{
+  uint32_t cluster_id = 0;
+  uint32_t instance_id = 0;
+};
+
+static_assert(sizeof(ClusterInstancePair) == 8);
+
 } // namespace Vroum3d::Pbr
 
 #endif

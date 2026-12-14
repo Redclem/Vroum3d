@@ -1,0 +1,234 @@
+#include "model_asset.h"
+
+#include "../core/update_descriptor_set.hpp"
+
+#include <algorithm>
+#include <utility>
+
+using namespace Vroum3d::Core;
+using namespace Vroum3d::Pbr;
+
+ModelAsset::ModelAsset(ModelAsset &&other) noexcept :
+  m_instance(std::exchange(other.m_instance, nullptr)), m_buffer(std::move(other.m_buffer)), m_buffer_mem(std::move(other.m_buffer_mem)),
+  m_material_offset(std::exchange(other.m_material_offset, 0)), m_vertex_offset(std::exchange(other.m_vertex_offset, 0)),
+  m_index_offset(std::exchange(other.m_index_offset, 0)), m_cluster_index_offset(std::exchange(other.m_cluster_index_offset, 0)),
+  m_cluster_offset(std::exchange(other.m_cluster_offset, 0)), m_n_clusters(std::exchange(other.m_n_clusters, 0)),
+  m_n_cluster_indices(std::exchange(other.m_n_cluster_indices, 0)), m_images(std::move(other.m_images)), m_samplers(std::move(other.m_samplers)),
+  m_materials(std::move(other.m_materials)), m_meshes(std::move(other.m_meshes)), m_nodes(std::move(other.m_nodes)), m_lights(std::move(other.m_lights)),
+  m_cameras(std::move(other.m_cameras)), m_aabb(other.m_aabb)
+{
+  other.m_aabb = AABB();
+}
+
+ModelAsset &ModelAsset::operator=(ModelAsset &&other) noexcept
+{
+  if(this != &other)
+  {
+    destroy();
+    m_instance = std::exchange(other.m_instance, nullptr);
+    m_buffer = std::move(other.m_buffer);
+    m_buffer_mem = std::move(other.m_buffer_mem);
+    m_material_offset = std::exchange(other.m_material_offset, 0);
+    m_vertex_offset = std::exchange(other.m_vertex_offset, 0);
+    m_index_offset = std::exchange(other.m_index_offset, 0);
+    m_cluster_index_offset = std::exchange(other.m_cluster_index_offset, 0);
+    m_cluster_offset = std::exchange(other.m_cluster_offset, 0);
+    m_n_clusters = std::exchange(other.m_n_clusters, 0);
+    m_n_cluster_indices = std::exchange(other.m_n_cluster_indices, 0);
+    m_images = std::move(other.m_images);
+    m_samplers = std::move(other.m_samplers);
+    m_materials = std::move(other.m_materials);
+    m_meshes = std::move(other.m_meshes);
+    m_nodes = std::move(other.m_nodes);
+    m_lights = std::move(other.m_lights);
+    m_cameras = std::move(other.m_cameras);
+    m_aabb = other.m_aabb;
+    other.m_aabb = AABB();
+  }
+  return *this;
+}
+
+void ModelAsset::destroy()
+{
+  if(!m_instance)
+    return;
+
+  m_buffer.destroy_with([&](auto buf) { vkDestroyBuffer(m_instance->device(), buf, nullptr); });
+  m_instance->free(m_buffer_mem);
+
+  for(auto &samp: m_samplers)
+    samp.destroy_with([&](auto s) { vkDestroySampler(m_instance->device(), s, nullptr); });
+
+  for(auto &img: m_images)
+  {
+    img.view.destroy_with([&](auto v) { vkDestroyImageView(m_instance->device(), v, nullptr); });
+    img.image.destroy_with([&](auto i) { vkDestroyImage(m_instance->device(), i, nullptr); });
+    m_instance->free(img.mem);
+  }
+
+  m_images.clear();
+  m_samplers.clear();
+  m_materials.clear();
+  m_meshes.clear();
+  m_nodes.clear();
+  m_lights.clear();
+  m_cameras.clear();
+  m_material_offset = 0;
+  m_vertex_offset = 0;
+  m_index_offset = 0;
+  m_cluster_index_offset = 0;
+  m_cluster_offset = 0;
+  m_n_clusters = 0;
+  m_n_cluster_indices = 0;
+  m_aabb = AABB();
+  m_instance = nullptr;
+}
+
+ModelAsset ModelAsset::load(Core::Instance &instance, const char* file_pth, GeometryProcessConfig config)
+{
+  config.apply_transforms = false;
+  GltfLoader loader(instance, false);
+  loader.set_process_config(config);
+  loader.load_meshes(file_pth);
+  loader.upload();
+  return loader.release_to_model_asset();
+}
+
+void ModelAsset::write_texture_set(VkDescriptorSet ds, uint32_t binding) const
+{
+  if(!m_instance || m_images.empty())
+    return;
+
+  std::vector<VkDescriptorImageInfo> infos(m_images.size());
+  std::transform(m_images.begin(), m_images.end(), infos.begin(),
+                 [](const GpuImage &img) -> VkDescriptorImageInfo { return {VK_NULL_HANDLE, img.view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}; });
+
+  VkWriteDescriptorSet wds{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,      ds,      binding, 0, uint32_t(infos.size()),
+                           VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       infos.data(), nullptr, nullptr};
+
+  vkUpdateDescriptorSets(m_instance->device(), 1, &wds, 0, nullptr);
+}
+
+void ModelAsset::write_samplers_set(VkDescriptorSet ds, uint32_t binding) const
+{
+  if(!m_instance || m_samplers.empty())
+    return;
+
+  std::vector<VkDescriptorImageInfo> infos(m_samplers.size());
+  std::transform(m_samplers.begin(), m_samplers.end(), infos.begin(),
+                 [](const VkHandle<VkSampler> &s) -> VkDescriptorImageInfo { return {s, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}; });
+
+  VkWriteDescriptorSet wds{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,      ds,      binding, 0, uint32_t(infos.size()),
+                           VK_DESCRIPTOR_TYPE_SAMPLER,             infos.data(), nullptr, nullptr};
+
+  vkUpdateDescriptorSets(m_instance->device(), 1, &wds, 0, nullptr);
+}
+
+void ModelAsset::write_material_buffer(VkDescriptorSet ds, uint32_t binding) const
+{
+  if(!m_instance || !m_buffer)
+    return;
+
+  using namespace UpdateDescriptorSet;
+  update_descriptor_sets(m_instance->device(), WriteBuffers<>({ds, binding, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_buffer, m_material_offset, VK_WHOLE_SIZE}}));
+}
+
+ModelAsset GltfLoader::release_to_model_asset()
+{
+  ModelAsset asset;
+  asset.m_instance = m_instance;
+  asset.m_buffer = std::move(m_buffer);
+  asset.m_buffer_mem = std::move(m_buffer_mem);
+  asset.m_material_offset = m_material_offset;
+  asset.m_vertex_offset = m_vertex_offset;
+  asset.m_index_offset = m_index_offset;
+  asset.m_cluster_index_offset = m_cluster_index_offset;
+  asset.m_cluster_offset = m_cluster_offset;
+  asset.m_n_clusters = m_n_clusters;
+  asset.m_n_cluster_indices = m_n_cluster_indices;
+  asset.m_aabb = m_aabb;
+  asset.m_lights = std::move(m_lights);
+  asset.m_cameras = std::move(m_cameras);
+  asset.m_materials = std::move(m_materials);
+
+  asset.m_images.reserve(m_images.size());
+  for(auto &img: m_images)
+  {
+    ModelAsset::GpuImage gi;
+    gi.image = std::move(img.image);
+    gi.view = std::move(img.view);
+    gi.mem = std::move(img.mem);
+    gi.set_index = img.set_index;
+    gi.w = img.w;
+    gi.h = img.h;
+    gi.miplevels = img.miplevels;
+    asset.m_images.push_back(std::move(gi));
+  }
+
+  asset.m_samplers.reserve(m_samplers.size());
+  for(auto &samp: m_samplers)
+    asset.m_samplers.push_back(std::move(samp.sampler));
+
+  uint32_t cluster_cursor = 0;
+  uint32_t cluster_idx_cursor = 0;
+  asset.m_meshes.reserve(m_meshes.size());
+  for(const auto &mesh: m_meshes)
+  {
+    ModelAsset::MeshDesc md;
+    md.aabb = mesh.aabb;
+    md.primitives.reserve(mesh.primitives.size());
+    for(const auto &prim: mesh.primitives)
+    {
+      ModelAsset::PrimitiveDesc pd;
+      pd.first_index = prim.first_index;
+      pd.first_vertex = prim.first_vertex;
+      pd.n_index = prim.n_index;
+      pd.n_vertex = prim.n_vertex;
+      pd.material_index = prim.material_index;
+      pd.alpha_mode = prim.material_index < asset.m_materials.size() ? static_cast<uint32_t>(asset.m_materials[prim.material_index].alpha_mode) : 0u;
+      pd.aabb = prim.aabb;
+      pd.first_cluster = cluster_cursor;
+      pd.cluster_count = prim.geometry.cluster_count();
+      pd.cluster_first_index = cluster_idx_cursor;
+      pd.cluster_index_count = prim.geometry.cluster_index_count();
+      cluster_cursor += pd.cluster_count;
+      cluster_idx_cursor += pd.cluster_index_count;
+      md.primitives.push_back(pd);
+    }
+    asset.m_meshes.push_back(std::move(md));
+  }
+
+  asset.m_nodes.reserve(m_nodes.size());
+  for(auto &node: m_nodes)
+  {
+    ModelAsset::NodeDesc nd;
+    nd.translation = node.translation;
+    nd.rotation = node.rotation;
+    nd.scale = node.scale;
+    nd.local_matrix = node.local_matrix;
+    nd.local_normal_matrix = node.local_normal_matrix;
+    nd.has_matrix = node.has_matrix;
+    nd.parent = node.parent;
+    nd.mesh_index = node.mesh_index;
+    nd.children = std::move(node.children);
+    asset.m_nodes.push_back(std::move(nd));
+  }
+
+  m_images.clear();
+  m_samplers.clear();
+  m_textures.clear();
+  m_meshes.clear();
+  m_nodes.clear();
+  m_primitive_data.reset();
+  m_primitive_data_size = 0;
+  m_material_offset = 0;
+  m_vertex_offset = 0;
+  m_index_offset = 0;
+  m_cluster_index_offset = 0;
+  m_cluster_offset = 0;
+  m_n_clusters = 0;
+  m_n_cluster_indices = 0;
+  m_aabb = AABB();
+
+  return asset;
+}
