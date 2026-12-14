@@ -293,8 +293,9 @@ public:
   }
 
   void begin_rendering(VkCommandBuffer buffer, bool secondary_contents = false, VkClearColorValue clear_color_value = {{0.0f, 0.0f, 0.0f, 0.0f}},
-                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE);
-  void end_rendering(VkCommandBuffer cmd_buf);
+                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                       bool load_attachments = false);
+  void end_rendering(VkCommandBuffer cmd_buf, bool transition_to_present = true);
 
   void set_dynamic_viewport_scissor(VkCommandBuffer cmd_buf)
   {

@@ -26,7 +26,7 @@ layout(set = 1, binding = 0, scalar) buffer readonly u_instance_buffer
   InstanceInfo instances[];
 };
 
-layout(set = 1, binding = 1) buffer readonly u_material_buffer
+layout(set = 1, binding = 1, scalar) buffer readonly u_material_buffer
 {
   MaterialInfo materials[];
 };

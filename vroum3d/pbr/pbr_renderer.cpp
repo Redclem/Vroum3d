@@ -5,6 +5,7 @@
 #include "shadow_maps.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -38,8 +39,8 @@ void extract_frustum_planes_reverse_z(const mat4 &m, vec4 planes[6])
 
 PbrRenderer::PbrRenderer(DisplayInstance &instance, PipelineResource &pr) :
   m_instance(&instance), m_pipe_res(&pr), m_opaque_pipe(pr), m_blend_pipe(pr), m_cull_pipe(pr, Compute::PipelineInformation(pr, "cluster_cull.comp.spv")),
-  m_light_buf(instance), m_dummy_candidate_count(instance), m_dummy_candidates(instance), m_dummy_hybrid_meta(instance), m_dummy_image(instance),
-  m_frames{FrameData(instance), FrameData(instance)}
+  m_hiz_pipe(pr, Compute::PipelineInformation(pr, "hiz_reduce.comp.spv")), m_shadow_pipe(pr), m_shadow_pipe_alpha(pr), m_light_buf(instance),
+  m_dummy_hybrid_meta(instance), m_dummy_image(instance), m_hiz_image(instance), m_frames{FrameData(instance), FrameData(instance)}
 {
   m_lights = ShadowMapManager::default_lights();
 }
@@ -96,14 +97,14 @@ void PbrRenderer::create_dummy_resources()
 void PbrRenderer::create_descriptor_pool(const ModelAsset &asset)
 {
   const uint32_t n_frames = Instance::c_frames_in_flight;
-  const uint32_t max_sets = n_frames * 3 + 2;
+  const uint32_t max_sets = n_frames * 7 + 2;
 
   const uint32_t n_images = std::max(1u, uint32_t(asset.images().size()));
   const uint32_t n_samplers = std::max(1u, uint32_t(asset.samplers().size()));
 
   std::vector<VkDescriptorPoolSize> pool_sizes{
-    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n_frames * 2},
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, n_frames * 15},
+    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n_frames * 3},
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, n_frames * 30},
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1 << 18},
     {VK_DESCRIPTOR_TYPE_SAMPLER, 1 << 18},
   };
@@ -139,8 +140,6 @@ void PbrRenderer::init(const ModelAsset &asset, uint32_t max_instances, uint32_t
   const VkDeviceSize light_buf_size = sizeof(uint32_t) + sizeof(vec3) + std::max(1u, max_lights) * sizeof(GltfPipeline::Light);
   m_light_buf.create_buffer(light_buf_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-  m_dummy_candidate_count.create_buffer(sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  m_dummy_candidates.create_buffer(sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   m_dummy_hybrid_meta.create_buffer(32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
   set_lights(m_lights, m_ambient);
@@ -150,6 +149,7 @@ void PbrRenderer::init(const ModelAsset &asset, uint32_t max_instances, uint32_t
   const VkDeviceSize vis_size = std::max(1u, max_cluster_pairs * 2) * sizeof(GltfPipeline::VisibleDraw);
   const VkDeviceSize indirect_size = std::max(1u, max_cluster_pairs) * sizeof(VkDrawIndexedIndirectCommand);
   const VkDeviceSize key_size = std::max(1u, max_cluster_pairs) * sizeof(uint32_t);
+  const VkDeviceSize cand_size = std::max(1u, max_cluster_pairs) * sizeof(uint32_t);
 
   for(auto &f: m_frames)
   {
@@ -157,6 +157,8 @@ void PbrRenderer::init(const ModelAsset &asset, uint32_t max_instances, uint32_t
                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.cull_uniform_buf.create_buffer(sizeof(CullUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.cull_uniform_p2_buf.create_buffer(sizeof(CullUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.instance_buf.create_buffer(inst_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.pair_buf.create_buffer(pair_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.visible_draw_buf.create_buffer(vis_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -171,31 +173,43 @@ void PbrRenderer::init(const ModelAsset &asset, uint32_t max_instances, uint32_t
     f.blend_indirect_draw_buf.create_buffer(indirect_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.blend_key_buf.create_buffer(key_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.candidate_count_buf.create_buffer(sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.candidate_buf.create_buffer(cand_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
     // Allocate descriptor sets via DescriptorPool
+    const uint32_t n_smaps = std::max(1u, uint32_t(m_lights.size()));
     f.cull_set = m_desc_pool->allocate_descriptor_set(m_cull_pipe.descriptor_set_layout(0));
-    f.pbr_set0 = m_desc_pool->allocate_descriptor_set(m_opaque_pipe.descriptor_set_layout(0), 1u);
+    f.cull_set_p2 = m_desc_pool->allocate_descriptor_set(m_cull_pipe.descriptor_set_layout(0));
+    f.pbr_set0 = m_desc_pool->allocate_descriptor_set(m_opaque_pipe.descriptor_set_layout(0), n_smaps);
     f.pbr_set3 = m_desc_pool->allocate_descriptor_set(m_opaque_pipe.descriptor_set_layout(3));
+    f.shadow_set0 = m_desc_pool->allocate_descriptor_set(m_shadow_pipe.descriptor_set_layout(0));
+    f.shadow_set1 = m_desc_pool->allocate_descriptor_set(m_shadow_pipe.descriptor_set_layout(1));
+    f.shadow_alpha_set0 = m_desc_pool->allocate_descriptor_set(m_shadow_pipe_alpha.descriptor_set_layout(0));
 
     using namespace UpdateDescriptorSet;
 
-    // Update compute cull descriptor set (set = 0)
-    update_descriptor_sets(
-      m_instance->device(), WriteBuffers<>({f.cull_set, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.cluster_offset(), VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.draw_count_buf.buffer(), 0, sizeof(uint32_t)}}),
-      WriteBuffers<>({f.cull_set, 3, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.indirect_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.visible_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 5, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{f.cull_uniform_buf.buffer(), 0, sizeof(CullUniform)}}),
-      WriteImages<>({f.cull_set, 6, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, {{VK_NULL_HANDLE, m_dummy_image.view(), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
-      WriteImages<>({f.cull_set, 7, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{m_dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
-      WriteBuffers<>({f.cull_set, 8, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_dummy_candidate_count.buffer(), 0, sizeof(uint32_t)}}),
-      WriteBuffers<>({f.cull_set, 9, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_dummy_candidates.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 10, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t)}}),
-      WriteBuffers<>({f.cull_set, 11, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.blend_indirect_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 12, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.blend_key_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 13, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_dummy_hybrid_meta.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.cull_set, 14, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.pair_buf.buffer(), 0, VK_WHOLE_SIZE}}));
+    auto write_cull_set = [&](VkDescriptorSet ds, VkBuffer uniform_buf) {
+      update_descriptor_sets(
+        m_instance->device(), WriteBuffers<>({ds, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.cluster_offset(), VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.draw_count_buf.buffer(), 0, sizeof(uint32_t)}}),
+        WriteBuffers<>({ds, 3, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.indirect_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.visible_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 5, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{uniform_buf, 0, sizeof(CullUniform)}}),
+        WriteImages<>({ds, 6, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, {{VK_NULL_HANDLE, m_dummy_image.view(), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
+        WriteImages<>({ds, 7, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{m_dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
+        WriteBuffers<>({ds, 8, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.candidate_count_buf.buffer(), 0, sizeof(uint32_t)}}),
+        WriteBuffers<>({ds, 9, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.candidate_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 10, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t)}}),
+        WriteBuffers<>({ds, 11, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.blend_indirect_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 12, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.blend_key_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 13, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_dummy_hybrid_meta.buffer(), 0, VK_WHOLE_SIZE}}),
+        WriteBuffers<>({ds, 14, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.pair_buf.buffer(), 0, VK_WHOLE_SIZE}}));
+    };
+
+    write_cull_set(f.cull_set, f.cull_uniform_buf.buffer());
+    write_cull_set(f.cull_set_p2, f.cull_uniform_p2_buf.buffer());
 
     // Update PBR set 0 (uniform, lights, shadow sampler/image, visible_draws)
     update_descriptor_sets(
@@ -208,7 +222,16 @@ void PbrRenderer::init(const ModelAsset &asset, uint32_t max_instances, uint32_t
     // Update PBR set 3 (instances, materials)
     update_descriptor_sets(m_instance->device(), WriteBuffers<>({f.pbr_set3, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
                            WriteBuffers<>({f.pbr_set3, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}));
+
+    // Update Shadow descriptor sets
+    update_descriptor_sets(m_instance->device(), WriteBuffers<>({f.shadow_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_light_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+                           WriteBuffers<>({f.shadow_set1, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+                           WriteBuffers<>({f.shadow_set1, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}),
+                           WriteBuffers<>({f.shadow_alpha_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_light_buf.buffer(), 0, VK_WHOLE_SIZE}}));
   }
+
+  m_shadow_mgr.create_samplers(m_instance->device());
+  m_shadows_bound = false;
 }
 
 void PbrRenderer::destroy()
@@ -221,13 +244,14 @@ void PbrRenderer::destroy()
   for(auto &f: m_frames) f.destroy();
 
   m_desc_pool.reset();
+  destroy_hiz_resources();
+  m_shadow_mgr.destroy(m_instance->device());
+  m_shadows_bound = false;
   m_dummy_shadow_sampler.destroy_with([&](VkSampler s) { vkDestroySampler(m_instance->device(), s, nullptr); });
   m_dummy_sampler.destroy_with([&](VkSampler s) { vkDestroySampler(m_instance->device(), s, nullptr); });
   m_dummy_image.destroy();
 
   m_dummy_hybrid_meta.destroy();
-  m_dummy_candidates.destroy();
-  m_dummy_candidate_count.destroy();
   m_light_buf.destroy();
 
   m_pbr_set1 = VK_NULL_HANDLE;
@@ -251,18 +275,369 @@ void PbrRenderer::set_lights(const std::vector<GltfPipeline::Light> &lights, con
   m_light_buf.flush_unmap();
 }
 
+AABB PbrRenderer::compute_scene_aabb(const PbrScene &scene) const
+{
+  AABB res;
+  for(const auto &inst_obj: scene.mesh_instances())
+  {
+    if(!inst_obj.visible || !inst_obj.asset)
+      continue;
+    const auto &mesh_aabb = inst_obj.asset->meshes()[inst_obj.mesh_index].aabb;
+    const auto &world = scene.node(inst_obj.node_index).world_matrix;
+    for(const auto &c: mesh_aabb.corners())
+    {
+      vec4 wc = world * vec4(c.x, c.y, c.z, 1.0f);
+      res.merge_in(vec3(wc.x, wc.y, wc.z));
+    }
+  }
+  return res;
+}
+
+void PbrRenderer::update_shadow_descriptors()
+{
+  auto infos = m_shadow_mgr.image_infos();
+  if(infos.empty())
+    return;
+
+  using namespace UpdateDescriptorSet;
+  for(auto &f: m_frames)
+  {
+    update_descriptor_sets(
+      m_instance->device(),
+      WriteImages<>({f.pbr_set0, 2, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{m_shadow_mgr.compare_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
+      WriteImages<>({f.pbr_set0, 3, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, infos));
+  }
+  m_shadows_bound = true;
+}
+
+void PbrRenderer::bake_static_shadows(PbrScene &scene)
+{
+  if(!m_asset || m_lights.empty())
+    return;
+
+  scene.update_transforms();
+  AABB scene_aabb = compute_scene_aabb(scene);
+
+  m_shadow_mgr.lights = m_lights;
+  {
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_light_buf.map());
+    m_shadow_mgr.setup_lights(ls, scene_aabb, m_ambient);
+    m_light_buf.flush_unmap();
+  }
+
+  m_shadow_mgr.prepare_shadowmaps(*m_instance);
+
+  auto &f = m_frames[0];
+  const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);
+  if(n_inst > 0)
+  {
+    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(f.instance_buf.map());
+    scene.write_instance_data(inst_dst);
+    f.instance_buf.flush_unmap();
+  }
+
+  CommandPool pool(*m_instance, m_instance->graphic_queue_index());
+  CommandBuffer cmd(*m_instance, pool);
+  cmd.begin_primary();
+  std::array<VkDescriptorSet, 2> shadow_ds{f.shadow_set0, f.shadow_set1};
+  std::array<VkDescriptorSet, 4> shadow_ds_alpha{f.shadow_alpha_set0, m_pbr_set1, m_pbr_set2, f.pbr_set3};
+  m_shadow_mgr.record_shadow_passes(cmd, m_shadow_pipe, m_shadow_pipe_alpha, shadow_ds, shadow_ds_alpha, *m_asset, scene);
+  cmd.end();
+  m_instance->quick_submit(cmd.cmd_buf(), m_instance->graphics_queue());
+
+  update_shadow_descriptors();
+}
+
+void PbrRenderer::render_dynamic_shadows(CommandBufferRef<> cmd_buf, PbrScene &scene)
+{
+  if(!m_asset || m_lights.empty())
+    return;
+
+  scene.update_transforms();
+  AABB scene_aabb = compute_scene_aabb(scene);
+
+  m_shadow_mgr.lights = m_lights;
+  {
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_light_buf.map());
+    m_shadow_mgr.setup_lights(ls, scene_aabb, m_ambient);
+    m_light_buf.flush_unmap();
+  }
+
+  if(!m_shadows_bound)
+  {
+    m_shadow_mgr.prepare_shadowmaps(*m_instance);
+    update_shadow_descriptors();
+  }
+
+  auto &f = m_frames[m_instance->next_frame()];
+  const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);
+  if(n_inst > 0)
+  {
+    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(f.instance_buf.map());
+    scene.write_instance_data(inst_dst);
+    f.instance_buf.flush_unmap();
+  }
+
+  std::array<VkDescriptorSet, 2> shadow_ds{f.shadow_set0, f.shadow_set1};
+  std::array<VkDescriptorSet, 4> shadow_ds_alpha{f.shadow_alpha_set0, m_pbr_set1, m_pbr_set2, f.pbr_set3};
+  m_shadow_mgr.record_shadow_passes(cmd_buf, m_shadow_pipe, m_shadow_pipe_alpha, shadow_ds, shadow_ds_alpha, *m_asset, scene);
+}
+
+void PbrRenderer::destroy_hiz_resources()
+{
+  for(VkImageView v: m_hiz_mip_views)
+    if(v != VK_NULL_HANDLE)
+      vkDestroyImageView(m_instance->device(), v, nullptr);
+  m_hiz_mip_views.clear();
+  m_hiz_mip_sets.clear();
+  m_hiz_mip0_sets.fill(VK_NULL_HANDLE);
+  m_hiz_pool.reset();
+  m_hiz_image.destroy();
+  m_hiz_w = 0;
+  m_hiz_h = 0;
+  m_hiz_mips = 0;
+  m_hiz_valid = false;
+}
+
+void PbrRenderer::ensure_hiz_resources(uint32_t viewport_w, uint32_t viewport_h)
+{
+  const uint32_t target_w = std::max(1u, std::bit_floor(viewport_w));
+  const uint32_t target_h = std::max(1u, std::bit_floor(viewport_h));
+
+  if(m_hiz_w == target_w && m_hiz_h == target_h && m_hiz_image.image() != VK_NULL_HANDLE)
+    return;
+
+  m_instance->wait_renders_done();
+  destroy_hiz_resources();
+
+  m_hiz_w = target_w;
+  m_hiz_h = target_h;
+  m_hiz_mips = std::max(1u, uint32_t(std::bit_width(std::max(m_hiz_w, m_hiz_h))));
+
+  m_hiz_image.create_image_and_view(VK_IMAGE_TYPE_2D, VK_FORMAT_R32_SFLOAT, {m_hiz_w, m_hiz_h, 1},
+                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_hiz_mips, 1, 0,
+                                    vkutil::components_id, {VK_IMAGE_ASPECT_COLOR_BIT, 0, m_hiz_mips, 0, 1});
+
+  // Transition Hi-Z image from UNDEFINED to READ_ONLY_OPTIMAL so frame 0 descriptor validation is valid
+  {
+    CommandBuffer cmd(*m_instance, m_instance->transfer_pool());
+    cmd.begin_primary();
+    VkImageMemoryBarrier2 imb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                              nullptr,
+                              VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+                              0,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                              VK_IMAGE_LAYOUT_UNDEFINED,
+                              VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                              0,
+                              0,
+                              m_hiz_image.image(),
+                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, m_hiz_mips, 0, 1}};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 0, nullptr, 0, nullptr, 1, &imb};
+    cmd.cmd(vkCmdPipelineBarrier2, &di);
+    cmd.end();
+    m_instance->quick_submit(cmd.cmd_buf());
+  }
+
+  m_hiz_mip_views.resize(m_hiz_mips, VK_NULL_HANDLE);
+  for(uint32_t m = 0; m < m_hiz_mips; ++m)
+  {
+    VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                               nullptr,
+                               0,
+                               m_hiz_image.image(),
+                               VK_IMAGE_VIEW_TYPE_2D,
+                               VK_FORMAT_R32_SFLOAT,
+                               vkutil::components_id,
+                               {VK_IMAGE_ASPECT_COLOR_BIT, m, 1, 0, 1}};
+    vk_check(vkCreateImageView(m_instance->device(), &ivci, nullptr, &m_hiz_mip_views[m]));
+  }
+
+  const uint32_t n_frames = Instance::c_frames_in_flight;
+  const uint32_t total_sets = n_frames + (m_hiz_mips > 1 ? m_hiz_mips - 1 : 0);
+  std::vector<VkDescriptorPoolSize> sizes{
+    {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, total_sets},
+    {VK_DESCRIPTOR_TYPE_SAMPLER, total_sets},
+    {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, total_sets},
+  };
+  m_hiz_pool.emplace(*m_instance, total_sets, sizes);
+
+  VkDescriptorSetLayout hiz_layout = m_hiz_pipe.descriptor_set_layout(0);
+  using namespace UpdateDescriptorSet;
+
+  for(uint32_t frame = 0; frame < n_frames; ++frame)
+  {
+    m_hiz_mip0_sets[frame] = m_hiz_pool->allocate_descriptor_set(hiz_layout);
+    update_descriptor_sets(
+      m_instance->device(),
+      WriteImages<>({m_hiz_mip0_sets[frame], 0, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                    {{VK_NULL_HANDLE, m_instance->depth_view(frame), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
+      WriteImages<>({m_hiz_mip0_sets[frame], 1, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{m_dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
+      WriteImages<>({m_hiz_mip0_sets[frame], 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    {{VK_NULL_HANDLE, m_hiz_mip_views[0], VK_IMAGE_LAYOUT_GENERAL}}));
+  }
+
+  m_hiz_mip_sets.resize(m_hiz_mips > 1 ? m_hiz_mips - 1 : 0);
+  for(uint32_t m = 1; m < m_hiz_mips; ++m)
+  {
+    m_hiz_mip_sets[m - 1] = m_hiz_pool->allocate_descriptor_set(hiz_layout);
+    update_descriptor_sets(
+      m_instance->device(),
+      WriteImages<>({m_hiz_mip_sets[m - 1], 0, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                    {{VK_NULL_HANDLE, m_hiz_mip_views[m - 1], VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
+      WriteImages<>({m_hiz_mip_sets[m - 1], 1, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{m_dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
+      WriteImages<>({m_hiz_mip_sets[m - 1], 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    {{VK_NULL_HANDLE, m_hiz_mip_views[m], VK_IMAGE_LAYOUT_GENERAL}}));
+  }
+
+  for(auto &f: m_frames)
+  {
+    update_descriptor_sets(
+      m_instance->device(),
+      WriteImages<>({f.cull_set, 6, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, {{VK_NULL_HANDLE, m_hiz_image.view(), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
+      WriteImages<>({f.cull_set_p2, 6, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                    {{VK_NULL_HANDLE, m_hiz_image.view(), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}));
+  }
+}
+
+void PbrRenderer::build_hiz_pyramid(CommandBufferRef<> cmd_buf, uint32_t frame_idx, uint32_t viewport_w, uint32_t viewport_h)
+{
+  std::array<VkImageMemoryBarrier2, 2> pre_barriers{{{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                                      nullptr,
+                                                      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                                                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                                      VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                                      VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                                                      VK_QUEUE_FAMILY_IGNORED,
+                                                      VK_QUEUE_FAMILY_IGNORED,
+                                                      m_instance->depth_image(),
+                                                      {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}},
+                                                     {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                                      nullptr,
+                                                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                                      0,
+                                                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                                      VK_IMAGE_LAYOUT_UNDEFINED,
+                                                      VK_IMAGE_LAYOUT_GENERAL,
+                                                      VK_QUEUE_FAMILY_IGNORED,
+                                                      VK_QUEUE_FAMILY_IGNORED,
+                                                      m_hiz_image.image(),
+                                                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, m_hiz_mips, 0, 1}}}};
+  VkDependencyInfo di_pre{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 0, nullptr, 0, nullptr, uint32_t(pre_barriers.size()), pre_barriers.data()};
+  cmd_buf.cmd(vkCmdPipelineBarrier2, &di_pre);
+
+  struct HizPC
+  {
+    uint32_t src_w, src_h;
+    uint32_t dst_w, dst_h;
+    uint32_t is_mip0;
+  };
+
+  cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_COMPUTE, m_hiz_pipe.pipeline());
+
+  // Mip 0: depth buffer -> Hi-Z mip 0
+  {
+    HizPC pc{viewport_w, viewport_h, m_hiz_w, m_hiz_h, 1u};
+    cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_COMPUTE, m_hiz_pipe.layout(), 0, 1, &m_hiz_mip0_sets[frame_idx], 0, nullptr);
+    cmd_buf.cmd(vkCmdPushConstants, m_hiz_pipe.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    cmd_buf.cmd(vkCmdDispatch, (m_hiz_w + 7u) / 8u, (m_hiz_h + 7u) / 8u, 1u);
+  }
+
+  uint32_t src_w = m_hiz_w, src_h = m_hiz_h;
+  for(uint32_t m = 1; m < m_hiz_mips; ++m)
+  {
+    VkImageMemoryBarrier2 mip_barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                      nullptr,
+                                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                      VK_IMAGE_LAYOUT_GENERAL,
+                                      VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                                      VK_QUEUE_FAMILY_IGNORED,
+                                      VK_QUEUE_FAMILY_IGNORED,
+                                      m_hiz_image.image(),
+                                      {VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 1, 0, 1}};
+    VkDependencyInfo di_mip{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 0, nullptr, 0, nullptr, 1, &mip_barrier};
+    cmd_buf.cmd(vkCmdPipelineBarrier2, &di_mip);
+
+    uint32_t dst_w = std::max(1u, src_w >> 1);
+    uint32_t dst_h = std::max(1u, src_h >> 1);
+    HizPC pc{src_w, src_h, dst_w, dst_h, 0u};
+    cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_COMPUTE, m_hiz_pipe.layout(), 0, 1, &m_hiz_mip_sets[m - 1], 0, nullptr);
+    cmd_buf.cmd(vkCmdPushConstants, m_hiz_pipe.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    cmd_buf.cmd(vkCmdDispatch, (dst_w + 7u) / 8u, (dst_h + 7u) / 8u, 1u);
+
+    src_w = dst_w;
+    src_h = dst_h;
+  }
+
+  std::array<VkImageMemoryBarrier2, 2> post_barriers{{{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                                       nullptr,
+                                                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                                       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                                       VK_IMAGE_LAYOUT_GENERAL,
+                                                       VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                                                       VK_QUEUE_FAMILY_IGNORED,
+                                                       VK_QUEUE_FAMILY_IGNORED,
+                                                       m_hiz_image.image(),
+                                                       {VK_IMAGE_ASPECT_COLOR_BIT, m_hiz_mips - 1, 1, 0, 1}},
+                                                      {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                                       nullptr,
+                                                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                                       VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                                                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                                       VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                                                       VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                                       VK_QUEUE_FAMILY_IGNORED,
+                                                       VK_QUEUE_FAMILY_IGNORED,
+                                                       m_instance->depth_image(),
+                                                       {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}}}};
+  VkDependencyInfo di_post{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 0, nullptr, 0, nullptr, uint32_t(post_barriers.size()), post_barriers.data()};
+  cmd_buf.cmd(vkCmdPipelineBarrier2, &di_post);
+}
+
 void PbrRenderer::render(CommandBufferRef<> cmd_buf, PbrScene &scene, const mat4 &view_proj, const vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h,
                          uint32_t debug_mode)
 {
+  render_internal(cmd_buf, scene, view_proj, mat4::identity(), vec4(1.0f, 1.0f, 0.0f, 0.0f), 0.1f, cam_pos, viewport_w, viewport_h, debug_mode, false);
+}
+
+void PbrRenderer::render(CommandBufferRef<> cmd_buf, PbrScene &scene, const PerspectiveCamera &cam, uint32_t viewport_w, uint32_t viewport_h,
+                         uint32_t debug_mode)
+{
+  m_cull_config.fov_y_rad = cam.fov_y();
+  mat4 view = cam.get_matrix();
+  mat4 proj = cam.proj_matrix();
+  vec4 proj_params(proj.at(0, 0), proj.at(1, 1), proj.at(2, 2), proj.at(2, 3));
+  render_internal(cmd_buf, scene, proj * view, view, proj_params, cam.znear(), cam.position(), viewport_w, viewport_h, debug_mode, m_cull_config.hiz_cull);
+}
+
+void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, const mat4 &view_proj, const mat4 &view, const vec4 &proj_params,
+                                  float znear, const vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h, uint32_t debug_mode, bool allow_hiz)
+{
   if(!m_asset)
     return;
+
+  if(allow_hiz)
+    ensure_hiz_resources(viewport_w, viewport_h);
+
+  const bool run_hiz_cull = allow_hiz && m_hiz_valid;
 
   scene.update_transforms();
 
   const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);
   const uint32_t n_pairs = std::min(scene.total_cluster_pairs(), m_max_cluster_pairs);
+  const uint32_t frame_idx = m_instance->next_frame();
 
-  auto &f = m_frames[m_instance->next_frame()];
+  auto &f = m_frames[frame_idx];
 
   // Upload Uniform
   {
@@ -287,22 +662,51 @@ void PbrRenderer::render(CommandBufferRef<> cmd_buf, PbrScene &scene, const mat4
     f.pair_buf.flush_unmap();
   }
 
-  // Upload CullUniform
+  const uint32_t base_flags = (m_cull_config.frustum_cull ? 1u : 0u) | (m_cull_config.backface_cone_cull ? 2u : 0u) | (m_cull_config.lod_cut ? 4u : 0u);
+  const float lod_scale = float(viewport_h) / (2.0f * std::tan(m_cull_config.fov_y_rad * 0.5f));
+
+  // Upload Phase 1 CullUniform
   {
     auto* cu = reinterpret_cast<CullUniform*>(f.cull_uniform_buf.map());
     extract_frustum_planes_reverse_z(view_proj, cu->frustum_planes);
+    cu->hiz_view = m_prev_hiz_view;
+    cu->proj_params = m_prev_proj_params;
     cu->cam_pos = cam_pos;
-    cu->lod_scale = float(viewport_h) / (2.0f * std::tan(m_cull_config.fov_y_rad * 0.5f));
+    cu->lod_scale = lod_scale;
     cu->cluster_count = n_pairs;
-    cu->flags = (m_cull_config.frustum_cull ? 1u : 0u) | (m_cull_config.backface_cone_cull ? 2u : 0u) | (m_cull_config.lod_cut ? 4u : 0u);
+    cu->flags = base_flags | (run_hiz_cull ? (8u | 16u) : 0u);
     cu->lod_error_threshold = m_cull_config.lod_error_threshold;
+    cu->znear = m_prev_znear;
+    cu->hiz_width = m_hiz_w;
+    cu->hiz_height = m_hiz_h;
+    cu->hiz_miplevels = m_hiz_mips;
     cu->phase = 0u;
     f.cull_uniform_buf.flush_unmap();
   }
 
-  // Clear indirect draw counts
+  // Upload Phase 2 CullUniform (uses current frame's view/proj and current-frame Hi-Z pyramid)
+  if(run_hiz_cull)
+  {
+    auto* cu2 = reinterpret_cast<CullUniform*>(f.cull_uniform_p2_buf.map());
+    cu2->hiz_view = view;
+    cu2->proj_params = proj_params;
+    cu2->cam_pos = cam_pos;
+    cu2->lod_scale = lod_scale;
+    cu2->cluster_count = n_pairs;
+    cu2->flags = base_flags | 8u;
+    cu2->lod_error_threshold = m_cull_config.lod_error_threshold;
+    cu2->znear = znear;
+    cu2->hiz_width = m_hiz_w;
+    cu2->hiz_height = m_hiz_h;
+    cu2->hiz_miplevels = m_hiz_mips;
+    cu2->phase = 1u;
+    f.cull_uniform_p2_buf.flush_unmap();
+  }
+
+  // Clear indirect draw counts & candidate count
   cmd_buf.cmd(vkCmdFillBuffer, f.draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
   cmd_buf.cmd(vkCmdFillBuffer, f.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
+  cmd_buf.cmd(vkCmdFillBuffer, f.candidate_count_buf.buffer(), 0, sizeof(uint32_t), 0);
 
   VkMemoryBarrier2 fill_to_cull{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,     nullptr,
                                 VK_PIPELINE_STAGE_2_TRANSFER_BIT,       VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -326,33 +730,66 @@ void PbrRenderer::render(CommandBufferRef<> cmd_buf, PbrScene &scene, const mat4
   VkDependencyInfo di_draw{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 1, &cull_to_draw, 0, nullptr, 0, nullptr};
   cmd_buf.cmd(vkCmdPipelineBarrier2, &di_draw);
 
+  auto record_draws = [&]() {
+    VkViewport vp{0.0f, 0.0f, float(viewport_w), float(viewport_h), 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, {viewport_w, viewport_h}};
+    cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
+    cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
+
+    if(n_pairs > 0)
+    {
+      std::array<VkDescriptorSet, 4> sets{f.pbr_set0, m_pbr_set1, m_pbr_set2, f.pbr_set3};
+      VkBuffer vbuf = m_asset->buffer();
+      VkDeviceSize vofs = m_asset->vertex_offset();
+
+      cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &vbuf, &vofs);
+      cmd_buf.cmd(vkCmdBindIndexBuffer, vbuf, m_asset->cluster_index_offset(), GltfPipeline::c_index_type);
+
+      // Opaque & alpha-masked pass
+      cmd_buf.bind_graphics_pipeline(*m_instance, m_opaque_pipe.pipeline());
+      cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_opaque_pipe.layout(), 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+      cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, f.indirect_draw_buf.buffer(), 0, f.draw_count_buf.buffer(), 0, n_pairs,
+                  sizeof(VkDrawIndexedIndirectCommand));
+
+      // Alpha-blended pass
+      cmd_buf.bind_graphics_pipeline(*m_instance, m_blend_pipe.pipeline());
+      cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_blend_pipe.layout(), 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+      cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, f.blend_indirect_draw_buf.buffer(), 0, f.blend_draw_count_buf.buffer(), 0, n_pairs,
+                  sizeof(VkDrawIndexedIndirectCommand));
+    }
+  };
+
   const auto &bg = GltfPipeline::c_background_color;
-  cmd_buf.begin_rendering(*m_instance, false, VkClearColorValue{{bg.x, bg.y, bg.z, bg.w}}, 0.0f);
+  const bool will_run_phase2 = allow_hiz && run_hiz_cull && n_pairs > 0;
+  const VkAttachmentStoreOp phase1_depth_store = allow_hiz ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  cmd_buf.begin_rendering(*m_instance, false, VkClearColorValue{{bg.x, bg.y, bg.z, bg.w}}, 0.0f, phase1_depth_store, false);
+  record_draws();
+  cmd_buf.end_rendering(*m_instance, !will_run_phase2);
 
-  VkViewport vp{0.0f, 0.0f, float(viewport_w), float(viewport_h), 0.0f, 1.0f};
-  VkRect2D scissor{{0, 0}, {viewport_w, viewport_h}};
-  cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
-  cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
-
-  if(n_pairs > 0)
+  if(allow_hiz)
   {
-    std::array<VkDescriptorSet, 4> sets{f.pbr_set0, m_pbr_set1, m_pbr_set2, f.pbr_set3};
-    VkBuffer vbuf = m_asset->buffer();
-    VkDeviceSize vofs = m_asset->vertex_offset();
+    build_hiz_pyramid(cmd_buf, frame_idx, viewport_w, viewport_h);
 
-    cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &vbuf, &vofs);
-    cmd_buf.cmd(vkCmdBindIndexBuffer, vbuf, m_asset->cluster_index_offset(), GltfPipeline::c_index_type);
+    if(will_run_phase2)
+    {
+      cmd_buf.cmd(vkCmdFillBuffer, f.draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
+      cmd_buf.cmd(vkCmdFillBuffer, f.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
+      cmd_buf.cmd(vkCmdPipelineBarrier2, &di_cull);
 
-    // Opaque & alpha-masked pass
-    cmd_buf.bind_graphics_pipeline(*m_instance, m_opaque_pipe.pipeline());
-    cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_opaque_pipe.layout(), 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
-    cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, f.indirect_draw_buf.buffer(), 0, f.draw_count_buf.buffer(), 0, n_pairs, sizeof(VkDrawIndexedIndirectCommand));
+      cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull_pipe.pipeline());
+      cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull_pipe.layout(), 0, 1, &f.cull_set_p2, 0, nullptr);
+      cmd_buf.cmd(vkCmdDispatch, (n_pairs + 63u) / 64u, 1u, 1u);
 
-    // Alpha-blended pass
-    cmd_buf.bind_graphics_pipeline(*m_instance, m_blend_pipe.pipeline());
-    cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_blend_pipe.layout(), 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
-    cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, f.blend_indirect_draw_buf.buffer(), 0, f.blend_draw_count_buf.buffer(), 0, n_pairs, sizeof(VkDrawIndexedIndirectCommand));
+      cmd_buf.cmd(vkCmdPipelineBarrier2, &di_draw);
+
+      cmd_buf.begin_rendering(*m_instance, false, VkClearColorValue{{bg.x, bg.y, bg.z, bg.w}}, 0.0f, VK_ATTACHMENT_STORE_OP_DONT_CARE, true);
+      record_draws();
+      cmd_buf.end_rendering(*m_instance, true);
+    }
+
+    m_prev_hiz_view = view;
+    m_prev_proj_params = proj_params;
+    m_prev_znear = znear;
+    m_hiz_valid = true;
   }
-
-  cmd_buf.end_rendering(*m_instance);
 }

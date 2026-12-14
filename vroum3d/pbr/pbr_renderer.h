@@ -4,6 +4,7 @@
 #include "../compute/pipeline.h"
 #include "../core/instance.h"
 #include "../core/objects.h"
+#include "../math/camera.hpp"
 #include "../math/mat.hpp"
 #include "../math/vec.hpp"
 #include "../utility.h"
@@ -11,6 +12,7 @@
 #include "gltf_pipeline.hpp"
 #include "model_asset.h"
 #include "scene.h"
+#include "shadow_maps.hpp"
 
 #include <array>
 #include <cstdint>
@@ -32,6 +34,7 @@ public:
     bool frustum_cull = true;
     bool backface_cone_cull = true;
     bool lod_cut = true;
+    bool hiz_cull = true;
     float lod_error_threshold = 1.0f;
     float fov_y_rad = 1.04719755f; // 60 deg
   };
@@ -44,11 +47,20 @@ public:
 
   void set_lights(const std::vector<GltfPipeline::Light> &lights, const Math::vec3 &ambient = Math::vec3(0.05f));
 
+  /** Bake static shadow maps once for all lights using the current scene transforms. */
+  void bake_static_shadows(PbrScene &scene);
+
+  /** Record per-frame dynamic shadow map passes into cmd_buf before render(). */
+  void render_dynamic_shadows(Core::CommandBufferRef<> cmd_buf, PbrScene &scene);
+
   CullConfig &cull_config() { return m_cull_config; }
 
   const CullConfig &cull_config() const { return m_cull_config; }
 
   void render(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, const Math::mat4 &view_proj, const Math::vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h,
+              uint32_t debug_mode = 0);
+
+  void render(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, const Math::PerspectiveCamera &cam, uint32_t viewport_w, uint32_t viewport_h,
               uint32_t debug_mode = 0);
 
 private:
@@ -69,17 +81,21 @@ private:
     uint32_t phase = 0;
   };
 
+  static_assert(sizeof(CullUniform) == 224);
+
   struct FrameData
   {
     FrameData(Core::Allocator &alloc) :
-      uniform_buf(alloc), cull_uniform_buf(alloc), instance_buf(alloc), pair_buf(alloc), visible_draw_buf(alloc), draw_count_buf(alloc),
-      indirect_draw_buf(alloc), blend_draw_count_buf(alloc), blend_indirect_draw_buf(alloc), blend_key_buf(alloc)
+      uniform_buf(alloc), cull_uniform_buf(alloc), cull_uniform_p2_buf(alloc), instance_buf(alloc), pair_buf(alloc), visible_draw_buf(alloc),
+      draw_count_buf(alloc), indirect_draw_buf(alloc), blend_draw_count_buf(alloc), blend_indirect_draw_buf(alloc), blend_key_buf(alloc),
+      candidate_count_buf(alloc), candidate_buf(alloc)
     {}
 
     void destroy()
     {
       uniform_buf.destroy();
       cull_uniform_buf.destroy();
+      cull_uniform_p2_buf.destroy();
       instance_buf.destroy();
       pair_buf.destroy();
       visible_draw_buf.destroy();
@@ -88,13 +104,20 @@ private:
       blend_draw_count_buf.destroy();
       blend_indirect_draw_buf.destroy();
       blend_key_buf.destroy();
+      candidate_count_buf.destroy();
+      candidate_buf.destroy();
       cull_set = VK_NULL_HANDLE;
+      cull_set_p2 = VK_NULL_HANDLE;
       pbr_set0 = VK_NULL_HANDLE;
       pbr_set3 = VK_NULL_HANDLE;
+      shadow_set0 = VK_NULL_HANDLE;
+      shadow_set1 = VK_NULL_HANDLE;
+      shadow_alpha_set0 = VK_NULL_HANDLE;
     }
 
     Core::Buffer uniform_buf;
     Core::Buffer cull_uniform_buf;
+    Core::Buffer cull_uniform_p2_buf;
     Core::Buffer instance_buf;
     Core::Buffer pair_buf;
     Core::Buffer visible_draw_buf;
@@ -103,14 +126,28 @@ private:
     Core::Buffer blend_draw_count_buf;
     Core::Buffer blend_indirect_draw_buf;
     Core::Buffer blend_key_buf;
+    Core::Buffer candidate_count_buf;
+    Core::Buffer candidate_buf;
 
     VkDescriptorSet cull_set = VK_NULL_HANDLE;
+    VkDescriptorSet cull_set_p2 = VK_NULL_HANDLE;
     VkDescriptorSet pbr_set0 = VK_NULL_HANDLE;
     VkDescriptorSet pbr_set3 = VK_NULL_HANDLE;
+    VkDescriptorSet shadow_set0 = VK_NULL_HANDLE;
+    VkDescriptorSet shadow_set1 = VK_NULL_HANDLE;
+    VkDescriptorSet shadow_alpha_set0 = VK_NULL_HANDLE;
   };
 
   void create_dummy_resources();
   void create_descriptor_pool(const ModelAsset &asset);
+  void update_shadow_descriptors();
+  void ensure_hiz_resources(uint32_t viewport_w, uint32_t viewport_h);
+  void destroy_hiz_resources();
+  void build_hiz_pyramid(Core::CommandBufferRef<> cmd_buf, uint32_t frame_idx, uint32_t viewport_w, uint32_t viewport_h);
+  void render_internal(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, const Math::mat4 &view_proj, const Math::mat4 &view,
+                       const Math::vec4 &proj_params, float znear, const Math::vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h, uint32_t debug_mode,
+                       bool allow_hiz);
+  Math::AABB compute_scene_aabb(const PbrScene &scene) const;
 
   Core::DisplayInstance* m_instance;
   Core::PipelineResource* m_pipe_res;
@@ -119,6 +156,11 @@ private:
   GltfPipeline m_opaque_pipe;
   GltfBlendPipeline m_blend_pipe;
   Compute::Pipeline m_cull_pipe;
+  Compute::Pipeline m_hiz_pipe;
+  ShadowPipeline<false> m_shadow_pipe;
+  ShadowPipeline<true> m_shadow_pipe_alpha;
+  ShadowMapManager m_shadow_mgr;
+  bool m_shadows_bound = false;
 
   uint32_t m_max_instances = 0;
   uint32_t m_max_cluster_pairs = 0;
@@ -126,13 +168,24 @@ private:
   CullConfig m_cull_config;
 
   Core::Buffer m_light_buf;
-  Core::Buffer m_dummy_candidate_count;
-  Core::Buffer m_dummy_candidates;
   Core::Buffer m_dummy_hybrid_meta;
 
   Core::ImageAndView m_dummy_image;
   VkHandle<VkSampler> m_dummy_sampler;
   VkHandle<VkSampler> m_dummy_shadow_sampler;
+
+  Core::ImageAndView m_hiz_image;
+  std::vector<VkImageView> m_hiz_mip_views;
+  std::optional<Core::DescriptorPool> m_hiz_pool;
+  std::array<VkDescriptorSet, Core::Instance::c_frames_in_flight> m_hiz_mip0_sets{};
+  std::vector<VkDescriptorSet> m_hiz_mip_sets;
+  uint32_t m_hiz_w = 0;
+  uint32_t m_hiz_h = 0;
+  uint32_t m_hiz_mips = 0;
+  bool m_hiz_valid = false;
+  Math::mat4 m_prev_hiz_view = Math::mat4::identity();
+  Math::vec4 m_prev_proj_params{1.0f, 1.0f, 0.0f, 0.0f};
+  float m_prev_znear = 0.1f;
 
   std::optional<Core::DescriptorPool> m_desc_pool;
   VkDescriptorSet m_pbr_set1 = VK_NULL_HANDLE;

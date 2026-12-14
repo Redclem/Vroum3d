@@ -78,12 +78,16 @@ public:
     uint _[12];
   };
 
+  static_assert(sizeof(Uniform) == 128);
+
   struct VisibleDraw
   {
     uint32_t instance_id;
     uint32_t cluster_id;
     uint32_t lod_level;
   };
+
+  static_assert(sizeof(VisibleDraw) == 12);
 
   struct MaterialData
   {
@@ -94,6 +98,8 @@ public:
     uint32_t alpha_mode;
     float alpha_cutoff;
   };
+
+  static_assert(sizeof(MaterialData) == 56);
 
   struct Light
   {
@@ -106,6 +112,8 @@ public:
 
     Light(const vec3 &pos_dir, bool _is_point, const vec3 &_power) : position_direction(pos_dir), is_point(_is_point ? 1 : 0), power(_power) {}
   };
+
+  static_assert(sizeof(Light) == 104);
 
   struct InstanceData
   {
@@ -190,6 +198,8 @@ struct ShadowPipelineInfo : Vroum3d::Core::GraphicsPipelineInformation
   {
     return VkPipelineRenderingCreateInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr, 0, 0, nullptr, VK_FORMAT_D32_SFLOAT, VK_FORMAT_UNDEFINED};
   }
+
+  VkCompareOp depth_compare_op() const { return VK_COMPARE_OP_LESS_OR_EQUAL; }
 };
 
 template<>
@@ -203,6 +213,8 @@ struct ShadowPipelineInfo<true> : Vroum3d::Core::RenderPipelineInformation
   {
     return VkPipelineRenderingCreateInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr, 0, 0, nullptr, VK_FORMAT_D32_SFLOAT, VK_FORMAT_UNDEFINED};
   }
+
+  VkCompareOp depth_compare_op() const { return VK_COMPARE_OP_LESS_OR_EQUAL; }
 
   std::array<VkPipelineColorBlendAttachmentState, 1> blend_attachment_states() const { return {}; }
 };

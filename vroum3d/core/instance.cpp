@@ -408,15 +408,15 @@ void Instance::quick_submit(VkCommandBuffer cmd_buf, VkQueue queue)
 }
 
 void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_contents, VkClearColorValue clear_color_value, float depth_clear_value,
-                                      VkAttachmentStoreOp depth_store_op)
+                                      VkAttachmentStoreOp depth_store_op, bool load_attachments)
 {
   std::array<VkImageMemoryBarrier2, 2> barriers = {{{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                                      nullptr,
                                                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                                                     0,
+                                                     load_attachments ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : VkAccessFlags2(0),
                                                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                                                      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                                                     VK_IMAGE_LAYOUT_UNDEFINED,
+                                                     load_attachments ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                                                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                                      0,
                                                      0,
@@ -424,11 +424,11 @@ void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_co
                                                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}},
                                                     {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                                      nullptr,
-                                                     0,
-                                                     0,
+                                                     load_attachments ? VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT : VkPipelineStageFlags2(0),
+                                                     load_attachments ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VkAccessFlags2(0),
                                                      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
                                                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                                                     VK_IMAGE_LAYOUT_UNDEFINED,
+                                                     load_attachments ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                                                      VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                                                      0,
                                                      0,
@@ -446,7 +446,7 @@ void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_co
                                  VK_RESOLVE_MODE_NONE,
                                  VK_NULL_HANDLE,
                                  VK_IMAGE_LAYOUT_UNDEFINED,
-                                 VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                 load_attachments ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
                                  VK_ATTACHMENT_STORE_OP_STORE,
                                  {.color = clear_color_value}};
 
@@ -457,7 +457,7 @@ void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_co
                                  VK_RESOLVE_MODE_NONE,
                                  VK_NULL_HANDLE,
                                  VK_IMAGE_LAYOUT_UNDEFINED,
-                                 VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                 load_attachments ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
                                  depth_store_op,
                                  {.depthStencil = {depth_clear_value, 1}}};
 
@@ -475,9 +475,12 @@ void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_co
   vkCmdBeginRendering(cmd_buf, &ri);
 }
 
-void DisplayInstance::end_rendering(VkCommandBuffer cmd_buf)
+void DisplayInstance::end_rendering(VkCommandBuffer cmd_buf, bool transition_to_present)
 {
   vkCmdEndRendering(cmd_buf);
+
+  if(!transition_to_present)
+    return;
 
   std::array<VkImageMemoryBarrier2, 1> bars = {{{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                                  nullptr,

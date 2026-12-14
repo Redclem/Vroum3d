@@ -3,9 +3,12 @@
 
 #include "../compute/pipeline.h"
 #include "../core/objects.h"
+#include "../core/update_descriptor_set.hpp"
 #include "../math/vec.hpp"
 #include "gltf.h"
 #include "gltf_pipeline.hpp"
+#include "model_asset.h"
+#include "scene.h"
 
 #include <array>
 #include <cmath>
@@ -31,6 +34,7 @@ public:
 
   std::vector<Light> lights;
   std::vector<Core::ImageAndView> shadowmaps;
+  std::vector<std::array<VkImageView, 6>> cubemap_face_views;
   VkHandle<VkSampler> compare_sampler; // Hardware PCF comparison sampler (renderer)
 
   // TODO : remove vol_sampler
@@ -566,9 +570,196 @@ public:
 
   void destroy(VkDevice dev)
   {
+    for(auto &faces: cubemap_face_views)
+      for(auto v: faces)
+        if(v != VK_NULL_HANDLE)
+          vkDestroyImageView(dev, v, nullptr);
+    cubemap_face_views.clear();
     compare_sampler.destroy_with([&](auto s) { vkDestroySampler(dev, s, nullptr); });
     vol_sampler.destroy_with([&](auto s) { vkDestroySampler(dev, s, nullptr); });
     shadowmaps.clear();
+  }
+
+  /** Allocate shadow map images/views and per-face cubemap views for all configured lights. */
+  void prepare_shadowmaps(Core::Instance &inst)
+  {
+    for(auto &faces: cubemap_face_views)
+      for(auto v: faces)
+        if(v != VK_NULL_HANDLE)
+          vkDestroyImageView(inst.device(), v, nullptr);
+    cubemap_face_views.clear();
+    shadowmaps.clear();
+    shadowmaps.reserve(lights.size());
+    cubemap_face_views.resize(lights.size(), {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE});
+
+    for(std::size_t i = 0; i < lights.size(); ++i)
+    {
+      auto &smap = shadowmaps.emplace_back(inst);
+      if(lights[i].is_point)
+      {
+        smap.create_image(VK_IMAGE_TYPE_2D, c_shadowmap_format, {c_cubemap_shadowmap_side, c_cubemap_shadowmap_side, 1},
+                          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, 6, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT);
+        smap.create_view(VK_IMAGE_VIEW_TYPE_CUBE, c_shadowmap_format, vkutil::components_id, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 6});
+
+        for(uint32_t face = 0; face < 6; ++face)
+        {
+          VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                     nullptr,
+                                     0,
+                                     smap.image(),
+                                     VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+                                     c_shadowmap_format,
+                                     vkutil::components_id,
+                                     {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, face, 1}};
+          vk_check(vkCreateImageView(inst.device(), &ivci, nullptr, &cubemap_face_views[i][face]));
+        }
+      }
+      else
+      {
+        smap.create_image_and_view(VK_IMAGE_TYPE_2D, c_shadowmap_format, {c_field_shadowmap_side, c_field_shadowmap_side, 1},
+                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, 1, 0, vkutil::components_id, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1});
+      }
+    }
+  }
+
+  /**
+   * Record shadow map rendering passes for a ModelAsset + PbrScene into any CommandBuffer
+   * (usable once at init for static shadows, or every frame for dynamic shadows).
+   */
+  void record_shadow_passes(Core::CommandBufferRef<> cmd_buf, ShadowPipeline<false> &shadow_pipe, ShadowPipeline<true> &shadow_pipe_alpha,
+                            const std::array<VkDescriptorSet, 2> &shadow_ds, const std::array<VkDescriptorSet, 4> &shadow_ds_alpha,
+                            const ModelAsset &asset, const PbrScene &scene)
+  {
+    struct ShadowDraw
+    {
+      uint32_t index_count;
+      uint32_t first_index;
+      int32_t vertex_offset;
+      uint32_t instance_id;
+    };
+
+    std::vector<ShadowDraw> prim_no_alpha, prim_alpha;
+    uint32_t inst_cursor = 0;
+    for(const auto &inst_obj: scene.mesh_instances())
+    {
+      if(!inst_obj.visible || !inst_obj.asset)
+        continue;
+      const auto &prims = inst_obj.asset->meshes()[inst_obj.mesh_index].primitives;
+      for(const auto &prim: prims)
+      {
+        ShadowDraw sd{prim.n_index, uint32_t(prim.first_index), int32_t(prim.first_vertex), inst_cursor++};
+        if(prim.alpha_mode != 0u)
+          prim_alpha.push_back(sd);
+        else
+          prim_no_alpha.push_back(sd);
+      }
+    }
+
+    struct ShadowPC
+    {
+      uint32_t light, face;
+    } pc;
+
+    auto emit_shadow_draws = [&](uint32_t i_light, uint32_t face) {
+      if(prim_no_alpha.empty() && prim_alpha.empty())
+        return;
+
+      VkBuffer buf = asset.buffer();
+      VkDeviceSize vofs = asset.vertex_offset();
+      cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &buf, &vofs);
+      cmd_buf.cmd(vkCmdBindIndexBuffer, buf, asset.index_offset(), GltfPipeline::c_index_type);
+
+      pc = {i_light, face};
+
+      if(!prim_no_alpha.empty())
+      {
+        cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe.pipeline());
+        cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe.layout(), 0, uint32_t(shadow_ds.size()), shadow_ds.data(), 0,
+                    nullptr);
+        cmd_buf.cmd(vkCmdPushConstants, shadow_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+        for(const auto &sd: prim_no_alpha)
+          cmd_buf.cmd(vkCmdDrawIndexed, sd.index_count, 1u, sd.first_index, sd.vertex_offset, sd.instance_id);
+      }
+
+      if(!prim_alpha.empty())
+      {
+        cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe_alpha.pipeline());
+        cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe_alpha.layout(), 0, uint32_t(shadow_ds_alpha.size()),
+                    shadow_ds_alpha.data(), 0, nullptr);
+        cmd_buf.cmd(vkCmdPushConstants, shadow_pipe_alpha.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+        for(const auto &sd: prim_alpha)
+          cmd_buf.cmd(vkCmdDrawIndexed, sd.index_count, 1u, sd.first_index, sd.vertex_offset, sd.instance_id);
+      }
+    };
+
+    for(uint32_t i_light = 0; i_light < uint32_t(lights.size()); ++i_light)
+    {
+      auto &smap = shadowmaps[i_light];
+      const uint32_t layers = lights[i_light].is_point ? 6u : 1u;
+      const uint32_t side = lights[i_light].is_point ? c_cubemap_shadowmap_side : c_field_shadowmap_side;
+
+      VkImageMemoryBarrier2 to_depth{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                      nullptr,
+                                      VK_PIPELINE_STAGE_2_NONE,
+                                      0,
+                                      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                                      VK_IMAGE_LAYOUT_UNDEFINED,
+                                      VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                      VK_QUEUE_FAMILY_IGNORED,
+                                      VK_QUEUE_FAMILY_IGNORED,
+                                      smap.image(),
+                                      {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers}};
+      VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 0, nullptr, 0, nullptr, 1, &to_depth};
+      cmd_buf.cmd(vkCmdPipelineBarrier2, &di);
+
+      for(uint32_t face = 0; face < layers; ++face)
+      {
+        VkImageView view = lights[i_light].is_point ? cubemap_face_views[i_light][face] : smap.view();
+
+        VkRenderingAttachmentInfo depth{};
+        depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        depth.imageView = view;
+        depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.clearValue.depthStencil = {1.0f, 0};
+
+        VkRenderingInfo ri{};
+        ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        ri.renderArea = {{0, 0}, {side, side}};
+        ri.layerCount = 1;
+        ri.pDepthAttachment = &depth;
+
+        cmd_buf.cmd(vkCmdBeginRendering, &ri);
+
+        VkViewport vp{0.0f, 0.0f, float(side), float(side), 0.0f, 1.0f};
+        VkRect2D scis{{0, 0}, {side, side}};
+        cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
+        cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scis);
+
+        emit_shadow_draws(i_light, face);
+
+        cmd_buf.cmd(vkCmdEndRendering);
+      }
+
+      VkImageMemoryBarrier2 to_read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                    nullptr,
+                                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                    VK_ACCESS_2_SHADER_READ_BIT,
+                                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                    VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                                    VK_QUEUE_FAMILY_IGNORED,
+                                    VK_QUEUE_FAMILY_IGNORED,
+                                    smap.image(),
+                                    {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers}};
+      di.pImageMemoryBarriers = &to_read;
+      cmd_buf.cmd(vkCmdPipelineBarrier2, &di);
+    }
   }
 };
 

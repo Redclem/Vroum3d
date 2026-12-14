@@ -1,0 +1,53 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D u_src;
+layout(set = 0, binding = 1) uniform sampler u_samp;
+layout(set = 0, binding = 2, r32f) uniform writeonly image2D u_dst;
+
+layout(push_constant) uniform HizPC
+{
+  uvec2 src_size;
+  uvec2 dst_size;
+  uint is_mip0;
+} pc;
+
+void main()
+{
+  ivec2 dst_coord = ivec2(gl_GlobalInvocationID.xy);
+  if(dst_coord.x >= int(pc.dst_size.x) || dst_coord.y >= int(pc.dst_size.y)) return;
+
+  float d_min = 1.0;
+
+  if(pc.is_mip0 != 0u)
+  {
+    // Conservative Reverse-Z reduction from arbitrary non-PoT depth buffer to PoT Hi-Z mip 0
+    vec2 scale = vec2(pc.src_size) / vec2(pc.dst_size);
+    ivec2 src_min = ivec2(floor(vec2(dst_coord) * scale));
+    ivec2 src_max = min(ivec2(ceil(vec2(dst_coord + ivec2(1)) * scale)) - ivec2(1), ivec2(pc.src_size) - ivec2(1));
+
+    for(int y = src_min.y; y <= src_max.y; ++y)
+    {
+      for(int x = src_min.x; x <= src_max.x; ++x)
+      {
+        d_min = min(d_min, texelFetch(sampler2D(u_src, u_samp), ivec2(x, y), 0).r);
+      }
+    }
+  }
+  else
+  {
+    // Exact 2x2 PoT -> PoT Reverse-Z min reduction
+    ivec2 base = dst_coord * 2;
+    ivec2 max_c = ivec2(pc.src_size) - ivec2(1);
+
+    float d00 = texelFetch(sampler2D(u_src, u_samp), min(base + ivec2(0, 0), max_c), 0).r;
+    float d10 = texelFetch(sampler2D(u_src, u_samp), min(base + ivec2(1, 0), max_c), 0).r;
+    float d01 = texelFetch(sampler2D(u_src, u_samp), min(base + ivec2(0, 1), max_c), 0).r;
+    float d11 = texelFetch(sampler2D(u_src, u_samp), min(base + ivec2(1, 1), max_c), 0).r;
+
+    d_min = min(min(d00, d10), min(d01, d11));
+  }
+
+  imageStore(u_dst, dst_coord, vec4(d_min, 0.0, 0.0, 0.0));
+}

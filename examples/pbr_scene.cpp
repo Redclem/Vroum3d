@@ -30,7 +30,9 @@ int main(int argc, char* argv[])
 
   uint32_t max_pairs = std::max(1024u, scene.total_cluster_pairs());
   uint32_t max_insts = std::max(256u, scene.total_primitive_instances());
-  renderer.init(asset, max_insts, max_pairs);
+  uint32_t max_lights = std::max(16u, uint32_t(asset.lights().size()));
+  renderer.init(asset, max_insts, max_pairs, max_lights);
+  renderer.bake_static_shadows(scene);
 
   PerspectiveCamera cam = !asset.cameras().empty() ? asset.cameras()[0].to_camera(float(inst.w()) / float(inst.h()))
                                                    : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, 1.04719755f, 0.1f, 500.0f, float(inst.w()) / float(inst.h()));
@@ -102,7 +104,7 @@ int main(int argc, char* argv[])
       cmd_buf.begin_primary();
 
       renderer.cull_config().fov_y_rad = cam.fov_y();
-      renderer.render(cmd_buf, scene, cam.view_proj_matrix(), cam.position(), inst.w(), inst.h());
+      renderer.render(cmd_buf, scene, cam, inst.w(), inst.h());
 
       cmd_buf.end();
       inst.submit_render_present(cmd_buf.cmd_buf());

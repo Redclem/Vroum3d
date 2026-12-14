@@ -265,10 +265,11 @@ public:
   operator VkCommandBuffer() const { return cmd_buf(); }
 
   void begin_rendering(DisplayInstance &inst, bool secondary_contents = false, VkClearColorValue clear_color_value = {{0.0f, 0.0f, 0.0f, 0.0f}},
-                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE)
-  { inst.begin_rendering(m_cmd_buf, secondary_contents, clear_color_value, depth_clear_value, depth_store_op); }
+                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                       bool load_attachments = false)
+  { inst.begin_rendering(m_cmd_buf, secondary_contents, clear_color_value, depth_clear_value, depth_store_op, load_attachments); }
 
-  void end_rendering(DisplayInstance &inst) { inst.end_rendering(m_cmd_buf); }
+  void end_rendering(DisplayInstance &inst, bool transition_to_present = true) { inst.end_rendering(m_cmd_buf, transition_to_present); }
 
   void bind_graphics_pipeline(DisplayInstance &inst, VkPipeline pipe);
 
