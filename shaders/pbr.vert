@@ -19,7 +19,7 @@ layout(location = 5) flat out uint o_cluster_id;
 layout(location = 6) flat out uint o_lod_level;
 
 
-layout(set = 3, binding = 0) buffer readonly u_instance_buffer
+layout(set = 3, binding = 0, scalar) buffer readonly u_instance_buffer
 {
   InstanceInfo instances[];
 };

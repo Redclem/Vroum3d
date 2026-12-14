@@ -41,7 +41,7 @@ layout(set = 0, binding = 3) uniform textureCube u_cube_smaps[];
 layout(set = 1, binding = 0) uniform sampler u_samplers[];
 layout(set = 2, binding = 0) uniform texture2D u_textures[];
 
-layout(set = 3, binding = 0) buffer readonly u_instance_buffer
+layout(set = 3, binding = 0, scalar) buffer readonly u_instance_buffer
 {
   InstanceInfo instances[];
 };

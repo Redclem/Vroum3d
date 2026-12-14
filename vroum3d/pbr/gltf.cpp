@@ -926,9 +926,7 @@ void GltfLoader::pack_primitive_data()
     {
       InstanceData &out_inst_data = *reinterpret_cast<InstanceData*>(m_primitive_data.get() + c_instance_size * prim.prim_index);
       out_inst_data.transform = mesh.transform;
-      out_inst_data.normal_transform[0] = mesh.normal_transform * vec3(1.0, 0.0, 0.0);
-      out_inst_data.normal_transform[1] = mesh.normal_transform * vec3(0.0, 1.0, 0.0);
-      out_inst_data.normal_transform[2] = mesh.normal_transform * vec3(0.0, 0.0, 1.0);
+      out_inst_data.normal_transform = mesh.normal_transform;
       out_inst_data.material_index = prim.material_index;
 
       auto* vertex_out = reinterpret_cast<Vertex*>(m_primitive_data.get() + m_vertex_offset + prim.first_vertex * c_vertex_size);

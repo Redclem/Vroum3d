@@ -193,8 +193,7 @@ void PbrScene::write_instance_data(GltfPipeline::InstanceData* dst) const
     {
       GltfPipeline::InstanceData &out = dst[cursor++];
       out.transform = n.world_matrix;
-      for(int col = 0; col < 3; ++col)
-        out.normal_transform[col] = vec4(n.world_normal_matrix.data[col][0], n.world_normal_matrix.data[col][1], n.world_normal_matrix.data[col][2], 0.0f);
+      out.normal_transform = n.world_normal_matrix;
       out.material_index = p < inst.material_overrides.size() ? inst.material_overrides[p] : prims[p].material_index;
     }
   }

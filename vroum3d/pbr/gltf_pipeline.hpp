@@ -110,13 +110,11 @@ public:
   struct InstanceData
   {
     mat4 transform = mat4::identity();
-    vec4 normal_transform[3] = {
-      vec4(1.0, 0.0, 0.0, 0.0),
-      vec4(0.0, 1.0, 0.0, 0.0),
-      vec4(0.0, 0.0, 1.0, 0.0),
-    }; // Normal transform is a mat3 stored as 3xvec4 for shader compatibility
-    uint material_index;
+    mat3 normal_transform = mat3::identity();
+    uint material_index = 0;
   };
+
+  static_assert(sizeof(InstanceData) == 104);
 
   struct LightStorage
   {

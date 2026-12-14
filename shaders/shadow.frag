@@ -28,7 +28,7 @@ layout(push_constant) uniform PC{
   uint u_instance;
 };
 
-layout(set = 3, binding = 0) buffer readonly u_instance_buffer
+layout(set = 3, binding = 0, scalar) buffer readonly u_instance_buffer
 {
   InstanceInfo instances[];
 };

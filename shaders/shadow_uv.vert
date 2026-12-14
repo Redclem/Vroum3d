@@ -25,7 +25,7 @@ layout(set = 0, binding = 0, scalar) buffer readonly u_light_buffer
   Light u_lights[];
 };
 
-layout(set = 3, binding = 0) buffer readonly u_instance_buffer
+layout(set = 3, binding = 0, scalar) buffer readonly u_instance_buffer
 {
   InstanceInfo instances[];
 };
