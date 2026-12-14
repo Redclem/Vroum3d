@@ -624,13 +624,19 @@ public:
     }
   }
 
+  struct AssetShadowBinding
+  {
+    const ModelAsset* asset = nullptr;
+    std::array<VkDescriptorSet, 2> shadow_ds{};
+    std::array<VkDescriptorSet, 4> shadow_ds_alpha{};
+  };
+
   /**
-   * Record shadow map rendering passes for a ModelAsset + PbrScene into any CommandBuffer
+   * Record shadow map rendering passes for one or more ModelAssets in a PbrScene into any CommandBuffer
    * (usable once at init for static shadows, or every frame for dynamic shadows).
    */
   void record_shadow_passes(Core::CommandBufferRef<> cmd_buf, ShadowPipeline<false> &shadow_pipe, ShadowPipeline<true> &shadow_pipe_alpha,
-                            const std::array<VkDescriptorSet, 2> &shadow_ds, const std::array<VkDescriptorSet, 4> &shadow_ds_alpha,
-                            const ModelAsset &asset, const PbrScene &scene)
+                            const std::vector<AssetShadowBinding> &asset_bindings, const PbrScene &scene)
   {
     struct ShadowDraw
     {
@@ -640,20 +646,42 @@ public:
       uint32_t instance_id;
     };
 
-    std::vector<ShadowDraw> prim_no_alpha, prim_alpha;
+    struct PerAssetDraws
+    {
+      const AssetShadowBinding* binding = nullptr;
+      std::vector<ShadowDraw> prim_no_alpha;
+      std::vector<ShadowDraw> prim_alpha;
+    };
+
+    std::vector<PerAssetDraws> per_asset(asset_bindings.size());
+    for(std::size_t i = 0; i < asset_bindings.size(); ++i)
+      per_asset[i].binding = &asset_bindings[i];
+
+    auto find_asset_idx = [&](const ModelAsset* a) -> int32_t {
+      for(std::size_t i = 0; i < asset_bindings.size(); ++i)
+        if(asset_bindings[i].asset == a)
+          return int32_t(i);
+      return -1;
+    };
+
     uint32_t inst_cursor = 0;
     for(const auto &inst_obj: scene.mesh_instances())
     {
       if(!inst_obj.visible || !inst_obj.asset)
         continue;
       const auto &prims = inst_obj.asset->meshes()[inst_obj.mesh_index].primitives;
+      int32_t a_idx = find_asset_idx(inst_obj.asset);
       for(const auto &prim: prims)
       {
-        ShadowDraw sd{prim.n_index, uint32_t(prim.first_index), int32_t(prim.first_vertex), inst_cursor++};
-        if(prim.alpha_mode != 0u)
-          prim_alpha.push_back(sd);
-        else
-          prim_no_alpha.push_back(sd);
+        if(a_idx >= 0)
+        {
+          ShadowDraw sd{prim.n_index, uint32_t(prim.first_index), int32_t(prim.first_vertex), inst_cursor};
+          if(prim.alpha_mode != 0u)
+            per_asset[a_idx].prim_alpha.push_back(sd);
+          else
+            per_asset[a_idx].prim_no_alpha.push_back(sd);
+        }
+        ++inst_cursor;
       }
     }
 
@@ -663,34 +691,37 @@ public:
     } pc;
 
     auto emit_shadow_draws = [&](uint32_t i_light, uint32_t face) {
-      if(prim_no_alpha.empty() && prim_alpha.empty())
-        return;
-
-      VkBuffer buf = asset.buffer();
-      VkDeviceSize vofs = asset.vertex_offset();
-      cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &buf, &vofs);
-      cmd_buf.cmd(vkCmdBindIndexBuffer, buf, asset.index_offset(), GltfPipeline::c_index_type);
-
       pc = {i_light, face};
-
-      if(!prim_no_alpha.empty())
+      for(const auto &pa: per_asset)
       {
-        cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe.pipeline());
-        cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe.layout(), 0, uint32_t(shadow_ds.size()), shadow_ds.data(), 0,
-                    nullptr);
-        cmd_buf.cmd(vkCmdPushConstants, shadow_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-        for(const auto &sd: prim_no_alpha)
-          cmd_buf.cmd(vkCmdDrawIndexed, sd.index_count, 1u, sd.first_index, sd.vertex_offset, sd.instance_id);
-      }
+        if(pa.prim_no_alpha.empty() && pa.prim_alpha.empty())
+          continue;
 
-      if(!prim_alpha.empty())
-      {
-        cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe_alpha.pipeline());
-        cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe_alpha.layout(), 0, uint32_t(shadow_ds_alpha.size()),
-                    shadow_ds_alpha.data(), 0, nullptr);
-        cmd_buf.cmd(vkCmdPushConstants, shadow_pipe_alpha.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-        for(const auto &sd: prim_alpha)
-          cmd_buf.cmd(vkCmdDrawIndexed, sd.index_count, 1u, sd.first_index, sd.vertex_offset, sd.instance_id);
+        const ModelAsset &asset = *pa.binding->asset;
+        VkBuffer buf = asset.buffer();
+        VkDeviceSize vofs = asset.vertex_offset();
+        cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &buf, &vofs);
+        cmd_buf.cmd(vkCmdBindIndexBuffer, buf, asset.index_offset(), GltfPipeline::c_index_type);
+
+        if(!pa.prim_no_alpha.empty())
+        {
+          cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe.pipeline());
+          cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe.layout(), 0,
+                      uint32_t(pa.binding->shadow_ds.size()), pa.binding->shadow_ds.data(), 0, nullptr);
+          cmd_buf.cmd(vkCmdPushConstants, shadow_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+          for(const auto &sd: pa.prim_no_alpha)
+            cmd_buf.cmd(vkCmdDrawIndexed, sd.index_count, 1u, sd.first_index, sd.vertex_offset, sd.instance_id);
+        }
+
+        if(!pa.prim_alpha.empty())
+        {
+          cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe_alpha.pipeline());
+          cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipe_alpha.layout(), 0,
+                      uint32_t(pa.binding->shadow_ds_alpha.size()), pa.binding->shadow_ds_alpha.data(), 0, nullptr);
+          cmd_buf.cmd(vkCmdPushConstants, shadow_pipe_alpha.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+          for(const auto &sd: pa.prim_alpha)
+            cmd_buf.cmd(vkCmdDrawIndexed, sd.index_count, 1u, sd.first_index, sd.vertex_offset, sd.instance_id);
+        }
       }
     };
 

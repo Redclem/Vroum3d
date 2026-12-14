@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 #include <vulkan/vulkan_core.h>
 
@@ -24,8 +25,8 @@ namespace Vroum3d::Pbr
 {
 
 /**
- * Orchestrates GPU cluster culling (cluster_cull.comp) and indirect PBR rendering
- * (GltfPipeline + GltfBlendPipeline) for a ModelAsset and PbrScene.
+ * Orchestrates GPU cluster culling (cluster_cull.comp), 2-phase Hi-Z occlusion culling
+ * (hiz_reduce.comp), shadow passes, and indirect PBR rendering across one or more ModelAssets.
  */
 class PbrRenderer : public NonCopyable {
 public:
@@ -42,8 +43,13 @@ public:
   PbrRenderer(Core::DisplayInstance &instance, Core::PipelineResource &pr);
   ~PbrRenderer() { destroy(); }
 
+  void init(uint32_t max_instances = 1024, uint32_t max_cluster_pairs = 65536, uint32_t max_lights = 16);
   void init(const ModelAsset &asset, uint32_t max_instances = 1024, uint32_t max_cluster_pairs = 65536, uint32_t max_lights = 16);
   void destroy();
+
+  /** Register a ModelAsset and allocate its GPU descriptor sets and cull/indirect buffers once. */
+  void register_asset(const ModelAsset &asset);
+  void unregister_asset(const ModelAsset &asset);
 
   void set_lights(const std::vector<GltfPipeline::Light> &lights, const Math::vec3 &ambient = Math::vec3(0.05f));
 
@@ -85,18 +91,35 @@ private:
 
   struct FrameData
   {
-    FrameData(Core::Allocator &alloc) :
-      uniform_buf(alloc), cull_uniform_buf(alloc), cull_uniform_p2_buf(alloc), instance_buf(alloc), pair_buf(alloc), visible_draw_buf(alloc),
-      draw_count_buf(alloc), indirect_draw_buf(alloc), blend_draw_count_buf(alloc), blend_indirect_draw_buf(alloc), blend_key_buf(alloc),
+    FrameData(Core::Allocator &alloc) : uniform_buf(alloc), instance_buf(alloc) {}
+
+    void destroy()
+    {
+      uniform_buf.destroy();
+      instance_buf.destroy();
+      shadow_set0 = VK_NULL_HANDLE;
+      shadow_alpha_set0 = VK_NULL_HANDLE;
+    }
+
+    Core::Buffer uniform_buf;
+    Core::Buffer instance_buf;
+
+    VkDescriptorSet shadow_set0 = VK_NULL_HANDLE;
+    VkDescriptorSet shadow_alpha_set0 = VK_NULL_HANDLE;
+  };
+
+  struct AssetFrameData
+  {
+    AssetFrameData(Core::Allocator &alloc) :
+      cull_uniform_buf(alloc), cull_uniform_p2_buf(alloc), pair_buf(alloc), visible_draw_buf(alloc), draw_count_buf(alloc),
+      indirect_draw_buf(alloc), blend_draw_count_buf(alloc), blend_indirect_draw_buf(alloc), blend_key_buf(alloc),
       candidate_count_buf(alloc), candidate_buf(alloc)
     {}
 
     void destroy()
     {
-      uniform_buf.destroy();
       cull_uniform_buf.destroy();
       cull_uniform_p2_buf.destroy();
-      instance_buf.destroy();
       pair_buf.destroy();
       visible_draw_buf.destroy();
       draw_count_buf.destroy();
@@ -106,19 +129,15 @@ private:
       blend_key_buf.destroy();
       candidate_count_buf.destroy();
       candidate_buf.destroy();
+      pbr_set0 = VK_NULL_HANDLE;
       cull_set = VK_NULL_HANDLE;
       cull_set_p2 = VK_NULL_HANDLE;
-      pbr_set0 = VK_NULL_HANDLE;
       pbr_set3 = VK_NULL_HANDLE;
-      shadow_set0 = VK_NULL_HANDLE;
       shadow_set1 = VK_NULL_HANDLE;
-      shadow_alpha_set0 = VK_NULL_HANDLE;
     }
 
-    Core::Buffer uniform_buf;
     Core::Buffer cull_uniform_buf;
     Core::Buffer cull_uniform_p2_buf;
-    Core::Buffer instance_buf;
     Core::Buffer pair_buf;
     Core::Buffer visible_draw_buf;
     Core::Buffer draw_count_buf;
@@ -129,18 +148,36 @@ private:
     Core::Buffer candidate_count_buf;
     Core::Buffer candidate_buf;
 
+    VkDescriptorSet pbr_set0 = VK_NULL_HANDLE;
     VkDescriptorSet cull_set = VK_NULL_HANDLE;
     VkDescriptorSet cull_set_p2 = VK_NULL_HANDLE;
-    VkDescriptorSet pbr_set0 = VK_NULL_HANDLE;
     VkDescriptorSet pbr_set3 = VK_NULL_HANDLE;
-    VkDescriptorSet shadow_set0 = VK_NULL_HANDLE;
     VkDescriptorSet shadow_set1 = VK_NULL_HANDLE;
-    VkDescriptorSet shadow_alpha_set0 = VK_NULL_HANDLE;
+  };
+
+  struct AssetData
+  {
+    AssetData(Core::Allocator &alloc) : frames{AssetFrameData(alloc), AssetFrameData(alloc)} {}
+
+    void destroy()
+    {
+      for(auto &af: frames) af.destroy();
+      desc_pool.reset();
+      pbr_set1 = VK_NULL_HANDLE;
+      pbr_set2 = VK_NULL_HANDLE;
+    }
+
+    std::optional<Core::DescriptorPool> desc_pool;
+    VkDescriptorSet pbr_set1 = VK_NULL_HANDLE;
+    VkDescriptorSet pbr_set2 = VK_NULL_HANDLE;
+    std::array<AssetFrameData, Core::Instance::c_frames_in_flight> frames;
   };
 
   void create_dummy_resources();
-  void create_descriptor_pool(const ModelAsset &asset);
+  void create_shared_descriptor_pool();
   void update_shadow_descriptors();
+  void ensure_scene_assets_registered(const PbrScene &scene);
+  std::vector<ShadowMapManager::AssetShadowBinding> build_shadow_bindings(const PbrScene &scene, uint32_t frame_idx) const;
   void ensure_hiz_resources(uint32_t viewport_w, uint32_t viewport_h);
   void destroy_hiz_resources();
   void build_hiz_pyramid(Core::CommandBufferRef<> cmd_buf, uint32_t frame_idx, uint32_t viewport_w, uint32_t viewport_h);
@@ -151,7 +188,7 @@ private:
 
   Core::DisplayInstance* m_instance;
   Core::PipelineResource* m_pipe_res;
-  const ModelAsset* m_asset = nullptr;
+  bool m_initialized = false;
 
   GltfPipeline m_opaque_pipe;
   GltfBlendPipeline m_blend_pipe;
@@ -188,10 +225,8 @@ private:
   float m_prev_znear = 0.1f;
 
   std::optional<Core::DescriptorPool> m_desc_pool;
-  VkDescriptorSet m_pbr_set1 = VK_NULL_HANDLE;
-  VkDescriptorSet m_pbr_set2 = VK_NULL_HANDLE;
-
   std::array<FrameData, Core::Instance::c_frames_in_flight> m_frames;
+  std::unordered_map<const ModelAsset*, AssetData> m_assets;
   std::vector<GltfPipeline::Light> m_lights;
   Math::vec3 m_ambient{0.05f, 0.05f, 0.05f};
 };

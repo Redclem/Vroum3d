@@ -61,6 +61,9 @@ int main(int, char*[])
   static_assert(sizeof(ClusterInstancePair) == 8);
   check(scene.total_cluster_pairs() == 0);
   check(scene.total_primitive_instances() == 0);
+  check(scene.collect_assets().empty());
+  check(scene.total_cluster_pairs_for_asset(moved_asset) == 0);
+  check(scene.write_cluster_instance_pairs_for_asset(moved_asset, nullptr) == 0);
 
   return 0;
 }

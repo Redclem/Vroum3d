@@ -231,6 +231,59 @@ void PbrScene::write_cluster_instance_pairs(ClusterInstancePair* dst) const
   }
 }
 
+uint32_t PbrScene::total_cluster_pairs_for_asset(const ModelAsset &asset) const
+{
+  uint32_t total = 0;
+  for(const auto &inst: m_instances)
+  {
+    if(!inst.visible || inst.asset != &asset)
+      continue;
+    for(const auto &prim: inst.asset->meshes()[inst.mesh_index].primitives)
+      total += prim.cluster_count;
+  }
+  return total;
+}
+
+uint32_t PbrScene::write_cluster_instance_pairs_for_asset(const ModelAsset &asset, ClusterInstancePair* dst) const
+{
+  uint32_t inst_cursor = 0;
+  uint32_t pair_cursor = 0;
+  for(const auto &inst: m_instances)
+  {
+    if(!inst.visible || !inst.asset)
+      continue;
+
+    const auto &prims = inst.asset->meshes()[inst.mesh_index].primitives;
+    if(inst.asset == &asset)
+    {
+      for(const auto &prim: prims)
+      {
+        for(uint32_t k = 0; k < prim.cluster_count; ++k)
+          dst[pair_cursor++] = ClusterInstancePair{prim.first_cluster + k, inst_cursor};
+        ++inst_cursor;
+      }
+    }
+    else
+    {
+      inst_cursor += uint32_t(prims.size());
+    }
+  }
+  return pair_cursor;
+}
+
+std::vector<const ModelAsset*> PbrScene::collect_assets() const
+{
+  std::vector<const ModelAsset*> assets;
+  for(const auto &inst: m_instances)
+  {
+    if(!inst.visible || !inst.asset)
+      continue;
+    if(std::find(assets.begin(), assets.end(), inst.asset) == assets.end())
+      assets.push_back(inst.asset);
+  }
+  return assets;
+}
+
 void PbrScene::collect_draw_batches(std::vector<DrawBatch> &out) const
 {
   out.clear();

@@ -98,8 +98,11 @@ public:
 
   uint32_t total_primitive_instances() const;
   uint32_t total_cluster_pairs() const;
+  uint32_t total_cluster_pairs_for_asset(const ModelAsset &asset) const;
   void write_instance_data(GltfPipeline::InstanceData* dst) const;
   void write_cluster_instance_pairs(ClusterInstancePair* dst) const;
+  uint32_t write_cluster_instance_pairs_for_asset(const ModelAsset &asset, ClusterInstancePair* dst) const;
+  std::vector<const ModelAsset*> collect_assets() const;
   void collect_draw_batches(std::vector<DrawBatch> &out) const;
 
   void clear();
