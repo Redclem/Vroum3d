@@ -31,6 +31,7 @@ if(VROUM3D_EXAMPLES)
   add_example(ray_query)
   add_example(pbr_scene)
   add_example(pbr_animation)
+  add_example(pbr_player)
 
   set(VROUM3D_SHADERS ON)
 endif()

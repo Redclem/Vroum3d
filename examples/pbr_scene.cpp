@@ -76,22 +76,27 @@ int main(int argc, char* argv[])
         if(mouse_look)
         {
           cam.add_yaw(ev.motion.xrel * 0.003f);
-          cam.add_pitch(-ev.motion.yrel * 0.003f);
+          cam.add_pitch(ev.motion.yrel * 0.003f);
         }
         break;
       }
     }
-    if(!run) break;
+    if(!run)
+      break;
 
     const bool* keys = SDL_GetKeyboardState(nullptr);
     float speed = 5.0f * dt;
     mat3 orient = cam.get_inv_matrix_orient_only();
     vec3 right = vec3(orient.data[0][0], orient.data[0][1], orient.data[0][2]);
     vec3 forward = vec3(-orient.data[2][0], -orient.data[2][1], -orient.data[2][2]);
-    if(keys[SDL_SCANCODE_W]) cam.add_position(forward * speed);
-    if(keys[SDL_SCANCODE_S]) cam.add_position(-forward * speed);
-    if(keys[SDL_SCANCODE_D]) cam.add_position(right * speed);
-    if(keys[SDL_SCANCODE_A]) cam.add_position(-right * speed);
+    if(keys[SDL_SCANCODE_W])
+      cam.add_position(forward * speed);
+    if(keys[SDL_SCANCODE_S])
+      cam.add_position(-forward * speed);
+    if(keys[SDL_SCANCODE_D])
+      cam.add_position(right * speed);
+    if(keys[SDL_SCANCODE_A])
+      cam.add_position(-right * speed);
 
     if(inst.render_done() && inst.acquire_next_image())
     {

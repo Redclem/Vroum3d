@@ -120,7 +120,7 @@ int main(int argc, char* argv[])
         if(mouse_look)
         {
           active_cam->add_yaw(ev.motion.xrel * 0.003f);
-          active_cam->add_pitch(-ev.motion.yrel * 0.003f);
+          active_cam->add_pitch(ev.motion.yrel * 0.003f);
         }
         break;
       case SDL_EVENT_MOUSE_WHEEL:
