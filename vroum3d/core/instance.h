@@ -12,14 +12,61 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 #include <vulkan/vulkan_core.h>
 
 namespace Vroum3d::Core
 {
+
+/** Thread-safe Vulkan queue wrapper with per-queue submit mutex and timeline semaphore. */
+class Queue : public NonCopyable {
+public:
+  Queue() = default;
+  Queue(VkDevice dev, VkQueue handle, std::uint32_t family_index) { init(dev, handle, family_index); }
+  ~Queue() { destroy(); }
+
+  void init(VkDevice dev, VkQueue handle, std::uint32_t family_index);
+  void destroy();
+
+  VkQueue handle() const { return m_handle; }
+
+  std::uint32_t family_index() const { return m_family_index; }
+
+  VkSemaphore timeline_semaphore() const { return m_timeline_sem; }
+
+  /** Thread-safe vkQueueSubmit2; appends a timeline semaphore signal and returns its ticket. */
+  std::uint64_t submit(std::uint32_t submit_count, const VkSubmitInfo2* submits, VkFence fence = VK_NULL_HANDLE);
+
+  std::uint64_t submit(const VkSubmitInfo2 &submit_info, VkFence fence = VK_NULL_HANDLE) { return submit(1, &submit_info, fence); }
+
+  /** Thread-safe legacy vkQueueSubmit wrapper. */
+  void submit_legacy(std::uint32_t submit_count, const VkSubmitInfo* submits, VkFence fence = VK_NULL_HANDLE);
+
+  /** Thread-safe vkQueuePresentKHR wrapper. */
+  VkResult present(const VkPresentInfoKHR &present_info);
+
+  /** Thread-safe vkQueueWaitIdle wrapper. */
+  void wait_idle();
+
+  /** Wait on CPU for a timeline ticket returned by submit() (never holds submit mutex). */
+  void wait(std::uint64_t ticket, std::uint64_t timeout_ns = ~std::uint64_t(0)) const;
+
+  bool is_done(std::uint64_t ticket) const;
+
+private:
+  VkDevice m_device = VK_NULL_HANDLE;
+  VkQueue m_handle = VK_NULL_HANDLE;
+  std::uint32_t m_family_index = 0;
+  VkSemaphore m_timeline_sem = VK_NULL_HANDLE;
+  std::atomic<std::uint64_t> m_next_value{0};
+  mutable std::mutex m_mutex;
+};
 
 template<bool enable = false>
 class InstanceDebugData {
@@ -60,6 +107,10 @@ protected:
   VkHandle<VkDevice> m_dev;
   std::uint32_t m_ti, m_gi, m_ci;
   VkQueue m_tq = VK_NULL_HANDLE, m_gq = VK_NULL_HANDLE, m_cq = VK_NULL_HANDLE;
+  std::vector<std::unique_ptr<Queue>> m_queues;
+  Queue* m_tq_obj = nullptr;
+  Queue* m_gq_obj = nullptr;
+  Queue* m_cq_obj = nullptr;
   VkHandle<VkCommandPool> m_transfer_pool;
 
   struct DelayedDeviceCreation
@@ -116,6 +167,14 @@ public:
 
   auto compute_queue() const { return m_cq; }
 
+  Queue &graphics_queue_obj() const { return *m_gq_obj; }
+
+  Queue &transfer_queue_obj() const { return *m_tq_obj; }
+
+  Queue &compute_queue_obj() const { return *m_cq_obj; }
+
+  Queue &queue_for(VkQueue q) const;
+
   auto graphic_queue_index() const { return m_gi; }
 
   auto transfer_queue_index() const { return m_ti; }
@@ -147,8 +206,11 @@ public:
     std::vector<VkSubmitInfo2> sis(std::size(sc));
     std::transform(sc.begin(), sc.end(), sis.begin(), [](const auto &in) { return in.submit_info(); });
 
-    vk_check(vkQueueSubmit2(q, uint32_t(sis.size()), sis.data(), fnc));
+    queue_for(q).submit(uint32_t(sis.size()), sis.data(), fnc);
   }
+
+protected:
+  Queue* find_or_create_queue(VkQueue handle, std::uint32_t family_index);
 
 private:
   void create_instance(ExtensionsLayers &&el, void* instance_pnext = nullptr);
@@ -163,7 +225,8 @@ class DisplayInstance : public Instance {
   /** Display associated members */
 
   VkHandle<VkSurfaceKHR> m_surf;
-  VkQueue m_pq;
+  VkQueue m_pq = VK_NULL_HANDLE;
+  Queue* m_pq_obj = nullptr;
 
   VkHandle<VkSwapchainKHR> m_sw;
 

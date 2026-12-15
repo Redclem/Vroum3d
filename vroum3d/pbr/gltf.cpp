@@ -778,7 +778,8 @@ void GltfLoader::upload(bool images_only)
   VkDeviceSize data_ofs = 0;
   auto data_ptr = staging_buffer.map();
 
-  CommandBuffer cmd_buf(*m_instance, m_instance->transfer_pool());
+  CommandPool upload_pool(*m_instance, m_instance->transfer_queue_index(), VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
+  CommandBuffer cmd_buf(*m_instance, upload_pool);
   cmd_buf.begin_primary();
 
   std::vector<VkImageMemoryBarrier2> barriers(m_images.size() * 2);
@@ -872,7 +873,7 @@ void GltfLoader::upload(bool images_only)
 
   cmd_buf.end();
 
-  m_instance->quick_submit(cmd_buf.cmd_buf());
+  m_instance->quick_submit(cmd_buf.cmd_buf(), m_instance->transfer_queue());
 }
 
 void GltfLoader::write_texture_set(VkDescriptorSet ds, uint32_t binding)

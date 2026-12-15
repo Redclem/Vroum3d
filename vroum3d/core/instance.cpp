@@ -17,6 +17,108 @@
 
 using namespace Vroum3d::Core;
 
+void Queue::init(VkDevice dev, VkQueue handle, std::uint32_t family_index)
+{
+  destroy();
+  m_device = dev;
+  m_handle = handle;
+  m_family_index = family_index;
+  m_next_value.store(0, std::memory_order_relaxed);
+
+  VkSemaphoreTypeCreateInfo tci{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, nullptr, VK_SEMAPHORE_TYPE_TIMELINE, 0};
+  VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci, 0};
+  vk_check(vkCreateSemaphore(m_device, &sci, nullptr, &m_timeline_sem));
+}
+
+void Queue::destroy()
+{
+  if(m_timeline_sem != VK_NULL_HANDLE && m_device != VK_NULL_HANDLE)
+  {
+    vkDestroySemaphore(m_device, m_timeline_sem, nullptr);
+    m_timeline_sem = VK_NULL_HANDLE;
+  }
+  m_handle = VK_NULL_HANDLE;
+  m_device = VK_NULL_HANDLE;
+}
+
+std::uint64_t Queue::submit(std::uint32_t submit_count, const VkSubmitInfo2* submits, VkFence fence)
+{
+  if(submit_count == 0)
+    return 0;
+
+  std::vector<VkSubmitInfo2> patched(submits, submits + submit_count);
+  auto &last = patched.back();
+  std::vector<VkSemaphoreSubmitInfo> signals;
+  if(last.signalSemaphoreInfoCount > 0 && last.pSignalSemaphoreInfos)
+    signals.assign(last.pSignalSemaphoreInfos, last.pSignalSemaphoreInfos + last.signalSemaphoreInfoCount);
+
+  std::lock_guard<std::mutex> lock(m_mutex);
+  const std::uint64_t ticket = m_next_value.fetch_add(1, std::memory_order_relaxed) + 1;
+  signals.push_back(VkSemaphoreSubmitInfo{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, m_timeline_sem, ticket, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0});
+  last.signalSemaphoreInfoCount = std::uint32_t(signals.size());
+  last.pSignalSemaphoreInfos = signals.data();
+
+  vk_check(vkQueueSubmit2(m_handle, submit_count, patched.data(), fence));
+  return ticket;
+}
+
+void Queue::submit_legacy(std::uint32_t submit_count, const VkSubmitInfo* submits, VkFence fence)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  vk_check(vkQueueSubmit(m_handle, submit_count, submits, fence));
+}
+
+VkResult Queue::present(const VkPresentInfoKHR &present_info)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return vkQueuePresentKHR(m_handle, &present_info);
+}
+
+void Queue::wait_idle()
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  vk_check(vkQueueWaitIdle(m_handle));
+}
+
+void Queue::wait(std::uint64_t ticket, std::uint64_t timeout_ns) const
+{
+  if(ticket == 0)
+    return;
+
+  VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &m_timeline_sem, &ticket};
+  vk_check(vkWaitSemaphores(m_device, &wi, timeout_ns));
+}
+
+bool Queue::is_done(std::uint64_t ticket) const
+{
+  if(ticket == 0)
+    return true;
+
+  std::uint64_t val = 0;
+  vk_check(vkGetSemaphoreCounterValue(m_device, m_timeline_sem, &val));
+  return val >= ticket;
+}
+
+Queue* Instance::find_or_create_queue(VkQueue handle, std::uint32_t family_index)
+{
+  for(auto &q: m_queues)
+    if(q->handle() == handle)
+      return q.get();
+
+  m_queues.push_back(std::make_unique<Queue>(m_dev, handle, family_index));
+  return m_queues.back().get();
+}
+
+Queue &Instance::queue_for(VkQueue q) const
+{
+  if(q == VK_NULL_HANDLE)
+    return *m_gq_obj;
+  for(const auto &ptr: m_queues)
+    if(ptr->handle() == q)
+      return *ptr;
+  return *m_gq_obj;
+}
+
 void DisplayInstance::destroy()
 {
   if(m_dev != VK_NULL_HANDLE)
@@ -49,6 +151,10 @@ void Instance::destroy()
     vkDeviceWaitIdle(m_dev);
 
   m_transfer_pool.destroy_with([&](auto pl) { vkDestroyCommandPool(m_dev, pl, nullptr); });
+  m_queues.clear();
+  m_tq_obj = nullptr;
+  m_gq_obj = nullptr;
+  m_cq_obj = nullptr;
   Allocator::destroy();
   m_dev.destroy_with([&](auto dev) { vkDestroyDevice(dev, nullptr); });
   debug_data_t::destroy(m_inst);
@@ -137,6 +243,8 @@ void Instance::create_device(const std::vector<std::string> &exts, VkSurfaceKHR 
     throw std::runtime_error("missing queue");
 
   std::vector<VkDeviceQueueCreateInfo> dqis;
+  const bool separate_gfx_transfer = (queues[ig].queueCount >= 2);
+  const std::array<float, 2> prios{1.0f, 1.0f};
 
   {
     std::vector<std::uint32_t> idxes;
@@ -145,25 +253,25 @@ void Instance::create_device(const std::vector<std::string> &exts, VkSurfaceKHR 
         idxes.push_back(idx);
     };
 
-    if(it != -1)
-      ens_idx(it);
-
-    if(surf != VK_NULL_HANDLE && ip != -1)
-      ens_idx(ip);
-
     if(ig != -1)
       ens_idx(ig);
 
-    if(ip != -1)
+    if(ic != -1)
+      ens_idx(ic);
+
+    if(surf != VK_NULL_HANDLE && ip != -1)
       ens_idx(ip);
 
     dqis.resize(idxes.size());
 
     auto iteri = idxes.begin();
     auto iterq = dqis.begin();
-    float prio = 1.0f;
 
-    for(; iteri != idxes.end(); iteri++, iterq++) { *iterq = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, *iteri, 1, &prio}; }
+    for(; iteri != idxes.end(); iteri++, iterq++)
+    {
+      const std::uint32_t count = (*iteri == std::uint32_t(ig) && separate_gfx_transfer) ? 2u : 1u;
+      *iterq = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, *iteri, count, prios.data()};
+    }
   }
 
   // Check device extension support and add dependencies
@@ -193,17 +301,27 @@ void Instance::create_device(const std::vector<std::string> &exts, VkSurfaceKHR 
   vk_check(vkCreateDevice(m_pdev, &di, nullptr, &m_dev));
   volkLoadDevice(m_dev);
 
-  if(it != -1)
-    vkGetDeviceQueue(m_dev, it, 0, &m_tq);
+  vkGetDeviceQueue(m_dev, ig, 0, &m_gq);
+  m_gq_obj = find_or_create_queue(m_gq, ig);
+  m_gi = ig;
 
-  if(ig != -1)
-    vkGetDeviceQueue(m_dev, ig, 0, &m_gq);
+  if(separate_gfx_transfer)
+  {
+    vkGetDeviceQueue(m_dev, ig, 1, &m_tq);
+    m_ti = ig;
+  }
+  else
+  {
+    m_tq = m_gq;
+    m_ti = ig;
+  }
+  m_tq_obj = find_or_create_queue(m_tq, m_ti);
 
   if(ic != -1)
+  {
     vkGetDeviceQueue(m_dev, ic, 0, &m_cq);
-
-  m_ti = it;
-  m_gi = ig;
+    m_cq_obj = find_or_create_queue(m_cq, ic);
+  }
   m_ci = ic;
 
   Allocator::init(m_dev, m_pdev);
@@ -371,11 +489,11 @@ void DisplayInstance::submit_render_present(VkCommandBuffer cmd_buf)
 
   VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nullptr, 0, 1, &ssiw, 1, &cbi, 1, &ssis};
 
-  vk_check(vkQueueSubmit2(m_gq, 1, &si, sync.render_done_fence));
+  m_gq_obj->submit(si, sync.render_done_fence);
 
   VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &frame.render_done_sem, 1, &m_sw, &sync.image_index, nullptr};
 
-  auto res = vkQueuePresentKHR(m_pq, &pi);
+  auto res = m_pq_obj->present(pi);
 
   switch(res)
   {
@@ -387,24 +505,13 @@ void DisplayInstance::submit_render_present(VkCommandBuffer cmd_buf)
 
 void Instance::quick_submit(VkCommandBuffer cmd_buf, VkQueue queue)
 {
-  VkFence fnc;
-
-  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
-
-  vk_check(vkCreateFence(m_dev, &fi, nullptr, &fnc));
-
   VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, cmd_buf, 0};
 
   VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nullptr, 0, 0, nullptr, 1, &cbi, 0, nullptr};
 
-  if(queue == VK_NULL_HANDLE)
-    queue = m_gq;
-
-  vk_check(vkQueueSubmit2(queue, 1, &si, fnc));
-
-  vk_check(vkWaitForFences(m_dev, 1, &fnc, VK_TRUE, ~std::uint64_t(0)));
-
-  vkDestroyFence(m_dev, fnc, nullptr);
+  Queue &q = queue_for(queue);
+  const std::uint64_t ticket = q.submit(si);
+  q.wait(ticket);
 }
 
 void DisplayInstance::begin_rendering(VkCommandBuffer cmd_buf, bool secondary_contents, VkClearColorValue clear_color_value, float depth_clear_value,
@@ -521,6 +628,7 @@ void DisplayInstance::get_present_queue()
     throw std::runtime_error("No present support!");
 
   vkGetDeviceQueue(device(), ip, 0, &m_pq);
+  m_pq_obj = find_or_create_queue(m_pq, ip);
 }
 
 void DisplayInstance::resize()
@@ -530,7 +638,7 @@ void DisplayInstance::resize()
   VkSurfaceCapabilitiesKHR surf_cap;
   vk_check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pdev(), m_surf, &surf_cap));
 
-  vk_check(vkQueueWaitIdle(m_pq));
+  m_pq_obj->wait_idle();
 
   destroy_swapchain();
   destroy_depth_images();

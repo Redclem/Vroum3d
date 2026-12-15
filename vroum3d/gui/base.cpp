@@ -184,7 +184,7 @@ void Base::init()
 
   Fence fnc(*m_instance);
 
-  vk_check(vkQueueSubmit(m_instance->transfer_queue(), 1, &si, fnc.fence()));
+  m_instance->transfer_queue_obj().submit_legacy(1, &si, fnc.fence());
 
   create_descriptor_set();
   arrange();
