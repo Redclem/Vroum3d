@@ -4,6 +4,8 @@
 #include "mat.hpp"
 #include "vec.hpp"
 
+#include <cmath>
+
 namespace Vroum3d::Math
 {
 
@@ -49,19 +51,40 @@ public:
   using mat3 = Vroum3d::Math::mat3;
   using mat4 = Vroum3d::Math::mat4;
 
-  static constexpr float c_default_fov_y = float(M_PI_2);
+  static constexpr float c_default_fov_x = float(M_PI_2);
   static constexpr float c_default_znear = 0.01f;
   static constexpr float c_default_zfar = 1000.0f;
 
-  PerspectiveCamera(vec3 position = {0.0f, 0.0f, 0.0f}, float yaw = 0.0f, float pitch = 0.0f, float fov_y = c_default_fov_y, float znear = c_default_znear,
+  PerspectiveCamera(vec3 position = {0.0f, 0.0f, 0.0f}, float yaw = 0.0f, float pitch = 0.0f, float fov_x = c_default_fov_x, float znear = c_default_znear,
                     float zfar = c_default_zfar, float aspect = 1.0f) :
-    Camera(position, yaw, pitch), m_fov_y(fov_y > 0.0f ? fov_y : c_default_fov_y), m_znear(znear > 0.0f ? znear : c_default_znear),
+    Camera(position, yaw, pitch), m_fov_x(fov_x > 0.0f ? fov_x : c_default_fov_x), m_znear(znear > 0.0f ? znear : c_default_znear),
     m_zfar(zfar > m_znear ? zfar : c_default_zfar), m_aspect(aspect > 0.0f ? aspect : 1.0f)
   {}
+  virtual ~PerspectiveCamera() = default;
+
+  virtual vec3 eye_position() const { return m_position; }
+
+  vec3 position() const { return eye_position(); }
+
+  float yaw() const { return m_yaw; }
+
+  float pitch() const { return m_pitch; }
+
+  void set_yaw(float yaw) { m_yaw = yaw; }
+
+  void set_pitch(float pitch) { m_pitch = std::clamp<float>(pitch, -float(M_PI_2), float(M_PI_2)); }
 
   void set_aspect(float aspect) { m_aspect = aspect > 0.0f ? aspect : 1.0f; }
 
-  void set_fov_y(float fov_y) { m_fov_y = fov_y > 0.0f ? fov_y : c_default_fov_y; }
+  void set_fov_x(float fov_x) { m_fov_x = fov_x > 0.0f ? fov_x : c_default_fov_x; }
+
+  void set_fov_y(float fov_y)
+  {
+    if(fov_y > 0.0f)
+      m_fov_x = 2.0f * std::atan(std::tan(fov_y * 0.5f) * m_aspect);
+    else
+      m_fov_x = c_default_fov_x;
+  }
 
   void set_clip_planes(float znear, float zfar)
   {
@@ -69,7 +92,9 @@ public:
     m_zfar = zfar > m_znear ? zfar : c_default_zfar;
   }
 
-  float fov_y() const { return m_fov_y; }
+  float fov_x() const { return m_fov_x; }
+
+  float fov_y() const { return 2.0f * std::atan(std::tan(m_fov_x * 0.5f) / m_aspect); }
 
   float znear() const { return m_znear; }
 
@@ -81,14 +106,14 @@ public:
   mat4 get_matrix() const
   {
     using namespace Vroum3d::Math;
-    return mat4(rotate<0>(-m_pitch) * rotate<1>(m_yaw)) * translate(-m_position);
+    return mat4(rotate<0>(-m_pitch) * rotate<1>(m_yaw)) * translate(-eye_position());
   }
 
   /** Camera space -> World space. */
   mat4 get_inv_matrix() const
   {
     using namespace Vroum3d::Math;
-    return translate(m_position) * mat4(get_inv_matrix_orient_only());
+    return translate(eye_position()) * mat4(get_inv_matrix_orient_only());
   }
 
   /** Camera orientation -> World orientation. */
@@ -101,7 +126,7 @@ public:
   /** Vulkan Reverse-Z perspective projection with Y-flip (preserves right-handed X). */
   mat4 proj_matrix() const
   {
-    auto p = Vroum3d::Math::proj<float, true>(m_fov_y, m_aspect, m_znear, m_zfar);
+    auto p = Vroum3d::Math::proj<float, true>(fov_y(), m_aspect, m_znear, m_zfar);
     p[1][1] = -p[1][1];
     return p;
   }
@@ -140,10 +165,55 @@ public:
   }
 
 private:
-  float m_fov_y;
+  float m_fov_x;
   float m_znear;
   float m_zfar;
   float m_aspect;
+};
+
+/** Third-person / over-the-shoulder perspective camera orbiting a target point. */
+class ThirdPersonCamera : public PerspectiveCamera {
+public:
+  ThirdPersonCamera(vec3 target = {0.0f, 0.0f, 0.0f}, float distance = 4.0f, vec3 shoulder_offset = {0.0f, 1.0f, 0.0f}, float yaw = 0.0f, float pitch = 0.0f,
+                    float fov_x = c_default_fov_x, float znear = c_default_znear, float zfar = c_default_zfar, float aspect = 1.0f) :
+    PerspectiveCamera(target, yaw, pitch, fov_x, znear, zfar, aspect), m_target(target), m_distance(std::clamp(distance, m_min_distance, m_max_distance)),
+    m_shoulder_offset(shoulder_offset)
+  {}
+
+  void set_target(const vec3 &target) { m_target = target; }
+
+  void add_target(const vec3 &delta) { m_target += delta; }
+
+  const vec3 &target() const { return m_target; }
+
+  void set_distance(float distance) { m_distance = std::clamp(distance, m_min_distance, m_max_distance); }
+
+  void add_distance(float delta) { set_distance(m_distance + delta); }
+
+  float distance() const { return m_distance; }
+
+  void set_distance_limits(float min_dist, float max_dist)
+  {
+    m_min_distance = std::max(0.05f, min_dist);
+    m_max_distance = std::max(m_min_distance, max_dist);
+    m_distance = std::clamp(m_distance, m_min_distance, m_max_distance);
+  }
+
+  void set_shoulder_offset(const vec3 &offset) { m_shoulder_offset = offset; }
+
+  const vec3 &shoulder_offset() const { return m_shoulder_offset; }
+
+  vec3 eye_position() const override
+  {
+    return m_target + get_inv_matrix_orient_only() * vec3(m_shoulder_offset.x, m_shoulder_offset.y, m_distance + m_shoulder_offset.z);
+  }
+
+private:
+  vec3 m_target;
+  float m_min_distance = 0.5f;
+  float m_max_distance = 50.0f;
+  float m_distance;
+  vec3 m_shoulder_offset;
 };
 } // namespace Vroum3d::Math
 

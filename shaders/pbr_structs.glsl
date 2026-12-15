@@ -22,11 +22,52 @@ struct Light
   float znear, zfar;
 };
 
+struct PackedVertex
+{
+  vec3 pos;
+  vec2 uv;
+  uint normal;
+  uint tangent;
+};
+
+struct SkinVertex
+{
+  uvec4 joints;
+  vec4 weights;
+};
+
+struct MorphDelta
+{
+  vec3 pos;
+  vec3 normal;
+  vec3 tangent;
+};
+
+struct DeformTask
+{
+  uint rest_vertex_offset;
+  uint deformed_vertex_offset;
+  uint vertex_count;
+  uint skin_vertex_offset;
+  uint joint_matrix_offset;
+  uint morph_delta_offset;
+  uint active_morph_offset;
+  uint active_morph_count;
+};
+
+struct ActiveMorph
+{
+  uint target_index;
+  float weight;
+};
+
 struct InstanceInfo
 {
   mat4 transform;
   mat3 normal_transform;
   uint material_id;
+  uint deformed_vertex_offset;
+  uint rest_vertex_offset;
 };
 
 struct GpuCluster

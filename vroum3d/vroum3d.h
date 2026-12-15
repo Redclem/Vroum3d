@@ -21,6 +21,7 @@
 #include "raytracing/acceleration_structure.h"
 #include "raytracing/instance_info.h"
 #include "raytracing/pipeline.h"
+#include "pbr/animation.h"
 #include "pbr/geometry_processor.h"
 #include "pbr/geometry_types.hpp"
 #include "pbr/gltf.h"

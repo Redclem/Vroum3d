@@ -6,6 +6,7 @@
 #include "../math/mat.hpp"
 #include "../math/vec.hpp"
 #include "../utility.h"
+#include "animation.h"
 #include "geometry_types.hpp"
 #include "gltf.h"
 #include "gltf_pipeline.hpp"
@@ -55,11 +56,17 @@ public:
     uint32_t cluster_count = 0;
     uint32_t cluster_first_index = 0;
     uint32_t cluster_index_count = 0;
+
+    bool has_skin = false;
+    uint32_t skin_vertex_offset = 0; // offset in SkinVertex elements
+    uint32_t n_morph_targets = 0;
+    uint32_t morph_delta_offset = 0; // offset in MorphDelta elements (target t, vertex v -> offset + t * n_vertex + v)
   };
 
   struct MeshDesc
   {
     std::vector<PrimitiveDesc> primitives;
+    std::vector<float> default_weights;
     AABB aabb;
   };
 
@@ -73,6 +80,8 @@ public:
     bool has_matrix = false;
     int32_t parent = -1;
     int32_t mesh_index = -1;
+    int32_t skin_index = -1;
+    std::vector<float> weights;
     std::vector<uint32_t> children;
   };
 
@@ -100,6 +109,14 @@ public:
 
   VkDeviceSize cluster_offset() const { return m_cluster_offset; }
 
+  VkDeviceSize skin_offset() const { return m_skin_offset; }
+
+  VkDeviceSize morph_offset() const { return m_morph_offset; }
+
+  bool has_skinning() const { return !m_skins.empty() && m_n_skin_vertices > 0; }
+
+  bool has_morphs() const { return m_n_morph_deltas > 0; }
+
   uint32_t n_clusters() const { return m_n_clusters; }
 
   uint32_t n_cluster_indices() const { return m_n_cluster_indices; }
@@ -113,6 +130,10 @@ public:
   const std::vector<MeshDesc> &meshes() const { return m_meshes; }
 
   const std::vector<NodeDesc> &nodes() const { return m_nodes; }
+
+  const std::vector<SkinDesc> &skins() const { return m_skins; }
+
+  const std::vector<AnimationClip> &animations() const { return m_animations; }
 
   const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
 
@@ -134,14 +155,20 @@ private:
   VkDeviceSize m_index_offset = 0;
   VkDeviceSize m_cluster_index_offset = 0;
   VkDeviceSize m_cluster_offset = 0;
+  VkDeviceSize m_skin_offset = 0;
+  VkDeviceSize m_morph_offset = 0;
   uint32_t m_n_clusters = 0;
   uint32_t m_n_cluster_indices = 0;
+  uint32_t m_n_skin_vertices = 0;
+  uint32_t m_n_morph_deltas = 0;
 
   std::vector<GpuImage> m_images;
   std::vector<VkHandle<VkSampler>> m_samplers;
   std::vector<GltfLoader::Material> m_materials;
   std::vector<MeshDesc> m_meshes;
   std::vector<NodeDesc> m_nodes;
+  std::vector<SkinDesc> m_skins;
+  std::vector<AnimationClip> m_animations;
   std::vector<GltfPipeline::Light> m_lights;
   std::vector<GltfLoader::CameraInfo> m_cameras;
   AABB m_aabb;

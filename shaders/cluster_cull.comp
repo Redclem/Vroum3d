@@ -87,22 +87,7 @@ layout(set = 0, binding = 12, scalar) writeonly buffer u_blend_keys_buffer
   uint blend_keys[];
 };
 
-struct HybridInstanceMeta
-{
-  int proxy_id;
-  float switch_px_error;
-  float voxel_size_mip0;
-  float pad0;
-  vec3 local_center;
-  float pad1;
-};
-
-layout(set = 0, binding = 13, scalar) readonly buffer u_hybrid_meta_buffer
-{
-  HybridInstanceMeta hybrid_meta[];
-};
-
-layout(set = 0, binding = 14, scalar) readonly buffer u_cluster_instance_pairs
+layout(set = 0, binding = 13, scalar) readonly buffer u_cluster_instance_pairs
 {
   ClusterInstancePair pairs[];
 };
@@ -274,18 +259,6 @@ void main()
   float max_scale = max(sx, max(sy, sz));
   float min_scale = min(sx, min(sy, sz));
 
-  // 0. Hybrid mesh-to-volume LoD handoff: cull all meshlets of this instance when beyond d_switch
-  if((cull.flags & 32u) != 0u)
-  {
-    HybridInstanceMeta hm = hybrid_meta[inst_id];
-    if(hm.proxy_id >= 0)
-    {
-      float d_switch = (hm.voxel_size_mip0 * max_scale * cull.lod_scale) / max(hm.switch_px_error, 1e-3);
-      vec3 inst_center = (M * vec4(hm.local_center, 1.0)).xyz;
-      if(length(inst_center - cull.cam_pos) >= d_switch) return;
-    }
-  }
-
   // 1. O(1) Nanite-style monotonic DAG LoD cut (when disabled via flag bit 2, draw LOD 0 leaves only)
   if((cull.flags & 4u) != 0u)
   {
@@ -299,6 +272,11 @@ void main()
   }
 
   vec3 world_center = (M * vec4(c.cull_center, 1.0)).xyz;
+  if(c.cull_radius < 0.0)
+  {
+    emit_draw(c, inst_id, world_center);
+    return;
+  }
   float world_radius = c.cull_radius * max_scale;
 
   // 2. Frustum culling (world-space bounding sphere vs 6 normalized frustum planes)

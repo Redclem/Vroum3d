@@ -1,0 +1,119 @@
+#version 450
+
+#extension GL_GOOGLE_cpp_style_line_directive : require
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_scalar_block_layout : require
+
+#include "pbr_structs.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC
+{
+  uint u_task_index;
+};
+
+layout(set = 0, binding = 0, scalar) readonly buffer u_rest_vertices
+{
+  PackedVertex rest_vertices[];
+};
+
+layout(set = 0, binding = 1, scalar) readonly buffer u_skin_vertices
+{
+  SkinVertex skin_vertices[];
+};
+
+layout(set = 0, binding = 2, scalar) readonly buffer u_morph_deltas
+{
+  MorphDelta morph_deltas[];
+};
+
+layout(set = 0, binding = 3, scalar) readonly buffer u_deform_tasks
+{
+  DeformTask tasks[];
+};
+
+layout(set = 0, binding = 4, scalar) readonly buffer u_joint_matrices
+{
+  mat4 joint_matrices[];
+};
+
+layout(set = 0, binding = 5, scalar) readonly buffer u_active_morphs
+{
+  ActiveMorph active_morphs[];
+};
+
+layout(set = 0, binding = 6, scalar) writeonly buffer u_deformed_vertices
+{
+  PackedVertex deformed_vertices[];
+};
+
+vec4 unpack_a2b10g10r10_snorm(uint p)
+{
+  float x = clamp(float(bitfieldExtract(int(p), 0, 10)) / 511.0, -1.0, 1.0);
+  float y = clamp(float(bitfieldExtract(int(p), 10, 10)) / 511.0, -1.0, 1.0);
+  float z = clamp(float(bitfieldExtract(int(p), 20, 10)) / 511.0, -1.0, 1.0);
+  float w = (bitfieldExtract(int(p), 30, 2) >= 0) ? 1.0 : -1.0;
+  return vec4(x, y, z, w);
+}
+
+uint pack_a2b10g10r10_snorm(vec3 v, float w)
+{
+  vec3 c = clamp(v, -1.0, 1.0);
+  uint rx = uint(int(round(c.x * 511.0))) & 0x3FFu;
+  uint ry = uint(int(round(c.y * 511.0))) & 0x3FFu;
+  uint rz = uint(int(round(c.z * 511.0))) & 0x3FFu;
+  uint rw = (w >= 0.0) ? 1u : 3u;
+  return (rw << 30) | (rz << 20) | (ry << 10) | rx;
+}
+
+void main()
+{
+  uint v = gl_GlobalInvocationID.x;
+  DeformTask task = tasks[u_task_index];
+  if(v >= task.vertex_count) return;
+
+  PackedVertex src = rest_vertices[task.rest_vertex_offset + v];
+  vec3 pos = src.pos;
+  vec4 nrm4 = unpack_a2b10g10r10_snorm(src.normal);
+  vec4 tan4 = unpack_a2b10g10r10_snorm(src.tangent);
+  vec3 nrm = nrm4.xyz;
+  vec3 tan = tan4.xyz;
+
+  for(uint m = 0u; m < task.active_morph_count; ++m)
+  {
+    ActiveMorph am = active_morphs[task.active_morph_offset + m];
+    uint delta_idx = task.morph_delta_offset + am.target_index * task.vertex_count + v;
+    MorphDelta d = morph_deltas[delta_idx];
+    pos += am.weight * d.pos;
+    nrm += am.weight * d.normal;
+    tan += am.weight * d.tangent;
+  }
+
+  if(task.skin_vertex_offset != 0xFFFFFFFFu)
+  {
+    SkinVertex sv = skin_vertices[task.skin_vertex_offset + v];
+    mat4 skin_mat =
+      sv.weights.x * joint_matrices[task.joint_matrix_offset + sv.joints.x] +
+      sv.weights.y * joint_matrices[task.joint_matrix_offset + sv.joints.y] +
+      sv.weights.z * joint_matrices[task.joint_matrix_offset + sv.joints.z] +
+      sv.weights.w * joint_matrices[task.joint_matrix_offset + sv.joints.w];
+
+    pos = (skin_mat * vec4(pos, 1.0)).xyz;
+    mat3 nmat = mat3(skin_mat);
+    nrm = nmat * nrm;
+    tan = nmat * tan;
+  }
+
+  float nlen = length(nrm);
+  if(nlen > 1e-6) nrm /= nlen;
+  float tlen = length(tan);
+  if(tlen > 1e-6) tan /= tlen;
+
+  PackedVertex dst;
+  dst.pos = pos;
+  dst.uv = src.uv;
+  dst.normal = pack_a2b10g10r10_snorm(nrm, nrm4.w);
+  dst.tangent = pack_a2b10g10r10_snorm(tan, tan4.w);
+  deformed_vertices[task.deformed_vertex_offset + v] = dst;
+}

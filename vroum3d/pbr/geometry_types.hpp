@@ -96,6 +96,23 @@ struct ClusterInstancePair
 
 static_assert(sizeof(ClusterInstancePair) == 8);
 
+struct SkinVertex
+{
+  std::array<uint32_t, 4> joints{0, 0, 0, 0};
+  Vroum3d::Math::vec4 weights{0.0f, 0.0f, 0.0f, 0.0f};
+};
+
+static_assert(sizeof(SkinVertex) == 32);
+
+struct MorphDelta
+{
+  Vroum3d::Math::vec3 pos{0.0f, 0.0f, 0.0f};
+  Vroum3d::Math::vec3 normal{0.0f, 0.0f, 0.0f};
+  Vroum3d::Math::vec3 tangent{0.0f, 0.0f, 0.0f};
+};
+
+static_assert(sizeof(MorphDelta) == 36);
+
 } // namespace Vroum3d::Pbr
 
 #endif

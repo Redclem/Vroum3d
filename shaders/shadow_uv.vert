@@ -35,9 +35,23 @@ layout(set = 3, binding = 1, scalar) buffer readonly u_material_buffer
   MaterialInfo materials[];
 };
 
+layout(set = 3, binding = 2, scalar) buffer readonly u_deformed_vertex_buffer
+{
+  PackedVertex deformed_vertices[];
+};
+
 void main()
 {
-  vec4 world_pos = instances[gl_InstanceIndex].transform * vec4(i_pos, 1.0);
+  InstanceInfo inst = instances[gl_InstanceIndex];
+  vec3 pos = i_pos;
+  vec2 uv = i_uv;
+  if(inst.deformed_vertex_offset != 0xFFFFFFFFu)
+  {
+    PackedVertex dv = deformed_vertices[inst.deformed_vertex_offset + (uint(gl_VertexIndex) - inst.rest_vertex_offset)];
+    pos = dv.pos;
+    uv = dv.uv;
+  }
+  vec4 world_pos = inst.transform * vec4(pos, 1.0);
 
   if(u_lights[u_light].is_point != 0)
   {
@@ -68,6 +82,6 @@ void main()
 
     gl_Position = vec4(pos.xy * 2.0 - 1.0, pos.z, 1.0);
   }
-  o_uv = i_uv;
+  o_uv = uv;
   o_matid = instances[gl_InstanceIndex].material_id;
 }

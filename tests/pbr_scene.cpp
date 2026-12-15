@@ -65,5 +65,19 @@ int main(int, char*[])
   check(scene.total_cluster_pairs_for_asset(moved_asset) == 0);
   check(scene.write_cluster_instance_pairs_for_asset(moved_asset, nullptr) == 0);
 
+  // PerspectiveCamera horizontal FOV & ThirdPersonCamera orbit/shoulder math
+  {
+    PerspectiveCamera fps(vec3(0.0f), 0.0f, 0.0f, float(M_PI_2), 0.1f, 100.0f, 16.0f / 9.0f);
+    check(approx(fps.fov_x(), float(M_PI_2)));
+    const float expected_fovy = 2.0f * std::atan(std::tan(float(M_PI_2) * 0.5f) / (16.0f / 9.0f));
+    check(approx(fps.fov_y(), expected_fovy));
+
+    ThirdPersonCamera tp(vec3(1.0f, 2.0f, 3.0f), 5.0f, vec3(0.5f, 1.0f, 0.0f), 0.0f, 0.0f);
+    const vec3 eye = tp.position();
+    check(approx(eye.x, 1.5f) && approx(eye.y, 3.0f) && approx(eye.z, 8.0f));
+    const vec4 eye_in_view = tp.get_matrix() * vec4(eye.x, eye.y, eye.z, 1.0f);
+    check(approx(eye_in_view.x, 0.0f) && approx(eye_in_view.y, 0.0f) && approx(eye_in_view.z, 0.0f));
+  }
+
   return 0;
 }

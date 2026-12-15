@@ -209,6 +209,14 @@ public:
 
   const std::vector<index_t> &indices() const { return m_indices; }
 
+  std::vector<SkinVertex> &skin_vertices() { return m_skin_vertices; }
+
+  const std::vector<SkinVertex> &skin_vertices() const { return m_skin_vertices; }
+
+  std::vector<std::vector<MorphDelta>> &morph_targets() { return m_morph_targets; }
+
+  const std::vector<std::vector<MorphDelta>> &morph_targets() const { return m_morph_targets; }
+
   // Run all enabled geometry processing passes in canonical order
   void process(const mat4 &transform, const mat3 &normal_transform, const GeometryProcessConfig &config = {});
 
@@ -224,6 +232,14 @@ public:
   bool has_tangents() const { return !m_tangents.empty(); }
 
   bool has_uvs() const { return !m_uvs.empty(); }
+
+  bool has_skinning() const { return !m_skin_vertices.empty(); }
+
+  bool has_morphs() const { return !m_morph_targets.empty(); }
+
+  bool is_dynamic() const { return has_skinning() || has_morphs(); }
+
+  uint32_t morph_target_count() const { return static_cast<uint32_t>(m_morph_targets.size()); }
 
   const AABB &aabb() const { return m_aabb; }
 
@@ -262,6 +278,8 @@ public:
   void export_cluster_indices(index_t* dst) const;
   void export_gpu_clusters(GpuCluster* dst, uint32_t base_index_offset, uint32_t base_vertex_offset, uint32_t instance_id, uint32_t alpha_mode,
                            uint32_t first_cluster_id) const;
+  void export_skin_vertices(SkinVertex* dst) const;
+  void export_morph_deltas(MorphDelta* dst) const;
 
   // Explicit CPU buffer cleanup (never invoked automatically on GPU upload)
   void clear();
@@ -284,6 +302,7 @@ private:
   void pass_build_meshlets(const GeometryProcessConfig &config);
 
   void apply_vertex_remap(const unsigned int* remap, std::size_t unique_vertices, const index_t* src_indices, std::size_t index_count);
+  void gather_dynamic_corners(std::size_t n_corners);
   void weld_streams(const index_t* src_indices, std::size_t index_count);
   MeshMetrics analyze_metrics() const;
 
@@ -292,6 +311,8 @@ private:
   std::vector<vec4> m_tangents;
   std::vector<vec2> m_uvs;
   std::vector<index_t> m_indices;
+  std::vector<SkinVertex> m_skin_vertices;
+  std::vector<std::vector<MorphDelta>> m_morph_targets;
 
   AABB m_aabb;
   GeometryOptimizationStats m_opt_stats;

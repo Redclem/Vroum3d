@@ -12,9 +12,12 @@ ModelAsset::ModelAsset(ModelAsset &&other) noexcept :
   m_instance(std::exchange(other.m_instance, nullptr)), m_buffer(std::move(other.m_buffer)), m_buffer_mem(std::move(other.m_buffer_mem)),
   m_material_offset(std::exchange(other.m_material_offset, 0)), m_vertex_offset(std::exchange(other.m_vertex_offset, 0)),
   m_index_offset(std::exchange(other.m_index_offset, 0)), m_cluster_index_offset(std::exchange(other.m_cluster_index_offset, 0)),
-  m_cluster_offset(std::exchange(other.m_cluster_offset, 0)), m_n_clusters(std::exchange(other.m_n_clusters, 0)),
-  m_n_cluster_indices(std::exchange(other.m_n_cluster_indices, 0)), m_images(std::move(other.m_images)), m_samplers(std::move(other.m_samplers)),
-  m_materials(std::move(other.m_materials)), m_meshes(std::move(other.m_meshes)), m_nodes(std::move(other.m_nodes)), m_lights(std::move(other.m_lights)),
+  m_cluster_offset(std::exchange(other.m_cluster_offset, 0)), m_skin_offset(std::exchange(other.m_skin_offset, 0)),
+  m_morph_offset(std::exchange(other.m_morph_offset, 0)), m_n_clusters(std::exchange(other.m_n_clusters, 0)),
+  m_n_cluster_indices(std::exchange(other.m_n_cluster_indices, 0)), m_n_skin_vertices(std::exchange(other.m_n_skin_vertices, 0)),
+  m_n_morph_deltas(std::exchange(other.m_n_morph_deltas, 0)), m_images(std::move(other.m_images)), m_samplers(std::move(other.m_samplers)),
+  m_materials(std::move(other.m_materials)), m_meshes(std::move(other.m_meshes)), m_nodes(std::move(other.m_nodes)),
+  m_skins(std::move(other.m_skins)), m_animations(std::move(other.m_animations)), m_lights(std::move(other.m_lights)),
   m_cameras(std::move(other.m_cameras)), m_aabb(other.m_aabb)
 {
   other.m_aabb = AABB();
@@ -33,13 +36,19 @@ ModelAsset &ModelAsset::operator=(ModelAsset &&other) noexcept
     m_index_offset = std::exchange(other.m_index_offset, 0);
     m_cluster_index_offset = std::exchange(other.m_cluster_index_offset, 0);
     m_cluster_offset = std::exchange(other.m_cluster_offset, 0);
+    m_skin_offset = std::exchange(other.m_skin_offset, 0);
+    m_morph_offset = std::exchange(other.m_morph_offset, 0);
     m_n_clusters = std::exchange(other.m_n_clusters, 0);
     m_n_cluster_indices = std::exchange(other.m_n_cluster_indices, 0);
+    m_n_skin_vertices = std::exchange(other.m_n_skin_vertices, 0);
+    m_n_morph_deltas = std::exchange(other.m_n_morph_deltas, 0);
     m_images = std::move(other.m_images);
     m_samplers = std::move(other.m_samplers);
     m_materials = std::move(other.m_materials);
     m_meshes = std::move(other.m_meshes);
     m_nodes = std::move(other.m_nodes);
+    m_skins = std::move(other.m_skins);
+    m_animations = std::move(other.m_animations);
     m_lights = std::move(other.m_lights);
     m_cameras = std::move(other.m_cameras);
     m_aabb = other.m_aabb;
@@ -71,6 +80,8 @@ void ModelAsset::destroy()
   m_materials.clear();
   m_meshes.clear();
   m_nodes.clear();
+  m_skins.clear();
+  m_animations.clear();
   m_lights.clear();
   m_cameras.clear();
   m_material_offset = 0;
@@ -78,8 +89,12 @@ void ModelAsset::destroy()
   m_index_offset = 0;
   m_cluster_index_offset = 0;
   m_cluster_offset = 0;
+  m_skin_offset = 0;
+  m_morph_offset = 0;
   m_n_clusters = 0;
   m_n_cluster_indices = 0;
+  m_n_skin_vertices = 0;
+  m_n_morph_deltas = 0;
   m_aabb = AABB();
   m_instance = nullptr;
 }
@@ -144,9 +159,15 @@ ModelAsset GltfLoader::release_to_model_asset()
   asset.m_index_offset = m_index_offset;
   asset.m_cluster_index_offset = m_cluster_index_offset;
   asset.m_cluster_offset = m_cluster_offset;
+  asset.m_skin_offset = m_skin_offset;
+  asset.m_morph_offset = m_morph_offset;
   asset.m_n_clusters = m_n_clusters;
   asset.m_n_cluster_indices = m_n_cluster_indices;
+  asset.m_n_skin_vertices = m_n_skin_vertices;
+  asset.m_n_morph_deltas = m_n_morph_deltas;
   asset.m_aabb = m_aabb;
+  asset.m_skins = std::move(m_skins);
+  asset.m_animations = std::move(m_animations);
   asset.m_lights = std::move(m_lights);
   asset.m_cameras = std::move(m_cameras);
   asset.m_materials = std::move(m_materials);
@@ -175,6 +196,7 @@ ModelAsset GltfLoader::release_to_model_asset()
   for(const auto &mesh: m_meshes)
   {
     ModelAsset::MeshDesc md;
+    md.default_weights = mesh.default_weights;
     md.aabb = mesh.aabb;
     md.primitives.reserve(mesh.primitives.size());
     for(const auto &prim: mesh.primitives)
@@ -191,6 +213,10 @@ ModelAsset GltfLoader::release_to_model_asset()
       pd.cluster_count = prim.geometry.cluster_count();
       pd.cluster_first_index = cluster_idx_cursor;
       pd.cluster_index_count = prim.geometry.cluster_index_count();
+      pd.has_skin = prim.has_skin;
+      pd.skin_vertex_offset = prim.skin_vertex_offset;
+      pd.n_morph_targets = prim.n_morph_targets;
+      pd.morph_delta_offset = prim.morph_delta_offset;
       cluster_cursor += pd.cluster_count;
       cluster_idx_cursor += pd.cluster_index_count;
       md.primitives.push_back(pd);
@@ -210,6 +236,8 @@ ModelAsset GltfLoader::release_to_model_asset()
     nd.has_matrix = node.has_matrix;
     nd.parent = node.parent;
     nd.mesh_index = node.mesh_index;
+    nd.skin_index = node.skin_index;
+    nd.weights = std::move(node.weights);
     nd.children = std::move(node.children);
     asset.m_nodes.push_back(std::move(nd));
   }
@@ -219,6 +247,8 @@ ModelAsset GltfLoader::release_to_model_asset()
   m_textures.clear();
   m_meshes.clear();
   m_nodes.clear();
+  m_skins.clear();
+  m_animations.clear();
   m_primitive_data.reset();
   m_primitive_data_size = 0;
   m_material_offset = 0;
@@ -226,8 +256,12 @@ ModelAsset GltfLoader::release_to_model_asset()
   m_index_offset = 0;
   m_cluster_index_offset = 0;
   m_cluster_offset = 0;
+  m_skin_offset = 0;
+  m_morph_offset = 0;
   m_n_clusters = 0;
   m_n_cluster_indices = 0;
+  m_n_skin_vertices = 0;
+  m_n_morph_deltas = 0;
   m_aabb = AABB();
 
   return asset;

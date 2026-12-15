@@ -120,9 +120,11 @@ public:
     mat4 transform = mat4::identity();
     mat3 normal_transform = mat3::identity();
     uint material_index = 0;
+    uint32_t deformed_vertex_offset = 0xFFFFFFFFu;
+    uint32_t rest_vertex_offset = 0;
   };
 
-  static_assert(sizeof(InstanceData) == 104);
+  static_assert(sizeof(InstanceData) == 112);
 
   struct LightStorage
   {

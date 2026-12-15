@@ -34,8 +34,10 @@ int main(int argc, char* argv[])
   renderer.init(asset, max_insts, max_pairs, max_lights);
   renderer.bake_static_shadows(scene);
 
-  PerspectiveCamera cam = !asset.cameras().empty() ? asset.cameras()[0].to_camera(float(inst.w()) / float(inst.h()))
-                                                   : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, 1.04719755f, 0.1f, 500.0f, float(inst.w()) / float(inst.h()));
+  PerspectiveCamera cam = !asset.cameras().empty()
+                            ? asset.cameras()[0].to_camera(float(inst.w()) / float(inst.h()))
+                            : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f,
+                                                float(inst.w()) / float(inst.h()));
 
   CommandPool pool(inst, inst.graphic_queue_index(), VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT | VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
   CommandBufferVector cmd_bufs(inst, pool, DisplayInstance::c_frames_in_flight);

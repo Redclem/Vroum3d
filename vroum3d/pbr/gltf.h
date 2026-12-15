@@ -8,6 +8,7 @@
 #endif
 #include "../utility.h"
 #include "../volk_wrapper.h"
+#include "animation.h"
 #include "geometry_processor.h"
 #include "geometry_types.hpp"
 #include "gltf_pipeline.hpp"
@@ -182,6 +183,10 @@ public:
     bool has_normal = false;
     bool has_uv = false;
     bool has_tangent = false;
+    bool has_skin = false;
+    uint32_t skin_vertex_offset = 0;
+    uint32_t n_morph_targets = 0;
+    uint32_t morph_delta_offset = 0;
 
     GeometryProcessor geometry;
 
@@ -191,6 +196,7 @@ public:
   struct Mesh
   {
     std::vector<Primitive> primitives;
+    std::vector<float> default_weights;
     mat4 transform = mat4::identity();
     mat3 normal_transform = mat3::identity();
     AABB aabb;
@@ -212,7 +218,9 @@ public:
     vec3 scale{1.0f, 1.0f, 1.0f};
     int32_t parent = -1;
     int32_t mesh_index = -1;
+    int32_t skin_index = -1;
     bool has_matrix = false;
+    std::vector<float> weights;
     std::vector<uint32_t> children;
   };
 
@@ -253,10 +261,17 @@ public:
     float zfar = 0.0f;  // 0 if unspecified
     bool valid = false;
 
-    Math::PerspectiveCamera to_camera(float aspect = 1.0f) const { return {position, yaw, pitch, yfov, znear, zfar, aspect}; }
+    Math::PerspectiveCamera to_camera(float aspect = 1.0f) const
+    {
+      const float fov_x =
+        yfov > 0.0f ? 2.0f * std::atan(std::tan(yfov * 0.5f) * (aspect > 0.0f ? aspect : 1.0f)) : Math::PerspectiveCamera::c_default_fov_x;
+      return {position, yaw, pitch, fov_x, znear, zfar, aspect};
+    }
   };
 
   void load_nodes(const tg3_model* model);
+  void load_skins(const tg3_model* model);
+  void load_animations(const tg3_model* model);
   void load_meshes(const char* file_pth);
   // Loads only node transforms, KHR_lights_punctual lights, and cameras without processing meshes, materials, or textures.
   void load_scene_info(const char* file_pth);
@@ -373,6 +388,8 @@ private:
   std::vector<Texture> m_textures;
   std::vector<Image> m_images;
   std::vector<Node> m_nodes;
+  std::vector<SkinDesc> m_skins;
+  std::vector<AnimationClip> m_animations;
   std::vector<Sampler> m_samplers;
   std::vector<GltfPipeline::Light> m_lights;
   std::vector<CameraInfo> m_cameras;
@@ -386,7 +403,9 @@ private:
   std::unique_ptr<char[]> m_primitive_data;
   VkDeviceSize m_material_offset = 0, m_vertex_offset = 0, m_index_offset = 0; // Offset in primitive data storage
   VkDeviceSize m_cluster_index_offset = 0, m_cluster_offset = 0;
+  VkDeviceSize m_skin_offset = 0, m_morph_offset = 0;
   uint32_t m_n_clusters = 0, m_n_cluster_indices = 0;
+  uint32_t m_n_skin_vertices = 0, m_n_morph_deltas = 0;
   std::size_t m_primitive_data_size = 0;
   ktx_transcode_fmt_e m_color_texture_transcode_format, m_normal_transcode_format;
   GeometryProcessConfig m_process_config;

@@ -89,20 +89,57 @@ private:
 
   static_assert(sizeof(CullUniform) == 224);
 
+  struct DeformTask
+  {
+    uint32_t rest_vertex_offset = 0;
+    uint32_t deformed_vertex_offset = 0;
+    uint32_t vertex_count = 0;
+    uint32_t skin_vertex_offset = 0;
+    uint32_t joint_matrix_offset = 0;
+    uint32_t morph_delta_offset = 0;
+    uint32_t active_morph_offset = 0;
+    uint32_t active_morph_count = 0;
+  };
+
+  static_assert(sizeof(DeformTask) == 32);
+
+  struct ActiveMorph
+  {
+    uint32_t target_index = 0;
+    float weight = 0.0f;
+  };
+
+  static_assert(sizeof(ActiveMorph) == 8);
+
   struct FrameData
   {
-    FrameData(Core::Allocator &alloc) : uniform_buf(alloc), instance_buf(alloc) {}
+    FrameData(Core::Allocator &alloc) :
+      uniform_buf(alloc), instance_buf(alloc), deform_task_buf(alloc), joint_matrix_buf(alloc), active_morph_buf(alloc), deformed_vertex_buf(alloc)
+    {}
 
     void destroy()
     {
       uniform_buf.destroy();
       instance_buf.destroy();
+      deform_task_buf.destroy();
+      joint_matrix_buf.destroy();
+      active_morph_buf.destroy();
+      deformed_vertex_buf.destroy();
+      deformed_offsets.clear();
+      dynamic_prepared = false;
       shadow_set0 = VK_NULL_HANDLE;
       shadow_alpha_set0 = VK_NULL_HANDLE;
     }
 
     Core::Buffer uniform_buf;
     Core::Buffer instance_buf;
+    Core::Buffer deform_task_buf;
+    Core::Buffer joint_matrix_buf;
+    Core::Buffer active_morph_buf;
+    Core::Buffer deformed_vertex_buf;
+
+    std::vector<uint32_t> deformed_offsets;
+    bool dynamic_prepared = false;
 
     VkDescriptorSet shadow_set0 = VK_NULL_HANDLE;
     VkDescriptorSet shadow_alpha_set0 = VK_NULL_HANDLE;
@@ -132,6 +169,7 @@ private:
       pbr_set0 = VK_NULL_HANDLE;
       cull_set = VK_NULL_HANDLE;
       cull_set_p2 = VK_NULL_HANDLE;
+      skin_morph_set = VK_NULL_HANDLE;
       pbr_set3 = VK_NULL_HANDLE;
       shadow_set1 = VK_NULL_HANDLE;
     }
@@ -151,6 +189,7 @@ private:
     VkDescriptorSet pbr_set0 = VK_NULL_HANDLE;
     VkDescriptorSet cull_set = VK_NULL_HANDLE;
     VkDescriptorSet cull_set_p2 = VK_NULL_HANDLE;
+    VkDescriptorSet skin_morph_set = VK_NULL_HANDLE;
     VkDescriptorSet pbr_set3 = VK_NULL_HANDLE;
     VkDescriptorSet shadow_set1 = VK_NULL_HANDLE;
   };
@@ -181,6 +220,7 @@ private:
   void ensure_hiz_resources(uint32_t viewport_w, uint32_t viewport_h);
   void destroy_hiz_resources();
   void build_hiz_pyramid(Core::CommandBufferRef<> cmd_buf, uint32_t frame_idx, uint32_t viewport_w, uint32_t viewport_h);
+  void prepare_dynamic_instances(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, uint32_t frame_idx);
   void render_internal(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, const Math::mat4 &view_proj, const Math::mat4 &view,
                        const Math::vec4 &proj_params, float znear, const Math::vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h, uint32_t debug_mode,
                        bool allow_hiz);
@@ -194,6 +234,7 @@ private:
   GltfBlendPipeline m_blend_pipe;
   Compute::Pipeline m_cull_pipe;
   Compute::Pipeline m_hiz_pipe;
+  Compute::Pipeline m_skin_morph_pipe;
   ShadowPipeline<false> m_shadow_pipe;
   ShadowPipeline<true> m_shadow_pipe_alpha;
   ShadowMapManager m_shadow_mgr;
@@ -205,7 +246,7 @@ private:
   CullConfig m_cull_config;
 
   Core::Buffer m_light_buf;
-  Core::Buffer m_dummy_hybrid_meta;
+  Core::Buffer m_dummy_ssbo;
 
   Core::ImageAndView m_dummy_image;
   VkHandle<VkSampler> m_dummy_sampler;

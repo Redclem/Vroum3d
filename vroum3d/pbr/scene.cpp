@@ -6,6 +6,55 @@
 using namespace Vroum3d::Math;
 using namespace Vroum3d::Pbr;
 
+namespace
+{
+mat4 invert_mat4(const mat4 &m)
+{
+  // General 4x4 cofactor inversion (row-major m[row][col])
+  const float a00 = m[0][0], a01 = m[0][1], a02 = m[0][2], a03 = m[0][3];
+  const float a10 = m[1][0], a11 = m[1][1], a12 = m[1][2], a13 = m[1][3];
+  const float a20 = m[2][0], a21 = m[2][1], a22 = m[2][2], a23 = m[2][3];
+  const float a30 = m[3][0], a31 = m[3][1], a32 = m[3][2], a33 = m[3][3];
+
+  const float b00 = a00 * a11 - a01 * a10;
+  const float b01 = a00 * a12 - a02 * a10;
+  const float b02 = a00 * a13 - a03 * a10;
+  const float b03 = a01 * a12 - a02 * a11;
+  const float b04 = a01 * a13 - a03 * a11;
+  const float b05 = a02 * a13 - a03 * a12;
+  const float b06 = a20 * a31 - a21 * a30;
+  const float b07 = a20 * a32 - a22 * a30;
+  const float b08 = a20 * a33 - a23 * a30;
+  const float b09 = a21 * a32 - a22 * a31;
+  const float b10 = a21 * a33 - a23 * a31;
+  const float b11 = a22 * a33 - a23 * a32;
+
+  const float det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if(std::abs(det) < 1e-12f)
+    return mat4::identity();
+  const float inv_det = 1.0f / det;
+
+  mat4 r = mat4::identity();
+  r[0][0] = (a11 * b11 - a12 * b10 + a13 * b09) * inv_det;
+  r[0][1] = (a02 * b10 - a01 * b11 - a03 * b09) * inv_det;
+  r[0][2] = (a31 * b05 - a32 * b04 + a33 * b03) * inv_det;
+  r[0][3] = (a22 * b04 - a21 * b05 - a23 * b03) * inv_det;
+  r[1][0] = (a12 * b08 - a10 * b11 - a13 * b07) * inv_det;
+  r[1][1] = (a00 * b11 - a02 * b08 + a03 * b07) * inv_det;
+  r[1][2] = (a32 * b02 - a30 * b05 - a33 * b01) * inv_det;
+  r[1][3] = (a20 * b05 - a22 * b02 + a23 * b01) * inv_det;
+  r[2][0] = (a10 * b10 - a11 * b08 + a13 * b06) * inv_det;
+  r[2][1] = (a01 * b08 - a00 * b10 - a03 * b06) * inv_det;
+  r[2][2] = (a30 * b04 - a31 * b02 + a33 * b00) * inv_det;
+  r[2][3] = (a21 * b02 - a20 * b04 - a23 * b00) * inv_det;
+  r[3][0] = (a11 * b07 - a10 * b09 - a12 * b06) * inv_det;
+  r[3][1] = (a00 * b09 - a01 * b07 + a02 * b06) * inv_det;
+  r[3][2] = (a31 * b01 - a30 * b03 - a32 * b00) * inv_det;
+  r[3][3] = (a20 * b03 - a21 * b01 + a22 * b00) * inv_det;
+  return r;
+}
+} // namespace
+
 mat4 Transform::to_mat4() const
 {
   mat4 m = mat4(quater_rotate(rotation.x, rotation.y, rotation.z, rotation.w)) * mat4(Math::scale(scale));
@@ -133,10 +182,12 @@ uint32_t PbrScene::attach_mesh(uint32_t node_idx, const ModelAsset &asset, uint3
   return idx;
 }
 
-std::vector<uint32_t> PbrScene::instantiate_model(const ModelAsset &asset, int32_t root_parent)
+std::vector<uint32_t> PbrScene::instantiate_model(const ModelAsset &asset, int32_t root_parent, std::vector<uint32_t>* out_node_map,
+                                                std::vector<int32_t>* out_node_to_instance)
 {
   const auto &src_nodes = asset.nodes();
   std::vector<uint32_t> node_map(src_nodes.size(), 0);
+  std::vector<int32_t> node_to_inst(src_nodes.size(), -1);
   std::vector<uint32_t> created_instances;
 
   // Create nodes first so parent indices are valid regardless of node order
@@ -160,10 +211,55 @@ std::vector<uint32_t> PbrScene::instantiate_model(const ModelAsset &asset, int32
       set_parent(node_map[i], parent_idx);
 
     if(src_nodes[i].mesh_index >= 0 && std::size_t(src_nodes[i].mesh_index) < asset.meshes().size())
-      created_instances.push_back(attach_mesh(node_map[i], asset, uint32_t(src_nodes[i].mesh_index)));
+    {
+      uint32_t inst_idx = attach_mesh(node_map[i], asset, uint32_t(src_nodes[i].mesh_index));
+      auto &inst = m_instances[inst_idx];
+
+      if(!src_nodes[i].weights.empty())
+        inst.morph_weights = src_nodes[i].weights;
+      else
+        inst.morph_weights = asset.meshes()[src_nodes[i].mesh_index].default_weights;
+
+      if(src_nodes[i].skin_index >= 0 && std::size_t(src_nodes[i].skin_index) < asset.skins().size())
+      {
+        inst.skin_index = src_nodes[i].skin_index;
+        const auto &skin = asset.skins()[inst.skin_index];
+        inst.skin_nodes.reserve(skin.joints.size());
+        for(uint32_t j_node: skin.joints)
+          inst.skin_nodes.push_back(j_node < node_map.size() ? node_map[j_node] : node_map[i]);
+      }
+
+      node_to_inst[i] = int32_t(inst_idx);
+      created_instances.push_back(inst_idx);
+    }
   }
 
+  if(out_node_map)
+    *out_node_map = std::move(node_map);
+  if(out_node_to_instance)
+    *out_node_to_instance = std::move(node_to_inst);
+
   return created_instances;
+}
+
+void PbrScene::compute_skin_matrices(const MeshInstance &inst, std::vector<mat4> &out_matrices) const
+{
+  out_matrices.clear();
+  if(!inst.asset || inst.skin_index < 0 || std::size_t(inst.skin_index) >= inst.asset->skins().size())
+    return;
+
+  const auto &skin = inst.asset->skins()[inst.skin_index];
+  const std::size_t n_joints = std::min(skin.joints.size(), inst.skin_nodes.size());
+  out_matrices.resize(n_joints, mat4::identity());
+
+  const mat4 inv_mesh_world = invert_mat4(m_nodes[inst.node_index].world_matrix);
+  for(std::size_t j = 0; j < n_joints; ++j)
+  {
+    const uint32_t j_node = inst.skin_nodes[j];
+    const mat4 &joint_world = m_nodes[j_node].world_matrix;
+    const mat4 &ibm = j < skin.inverse_bind_matrices.size() ? skin.inverse_bind_matrices[j] : mat4::identity();
+    out_matrices[j] = inv_mesh_world * joint_world * ibm;
+  }
 }
 
 uint32_t PbrScene::total_primitive_instances() const
@@ -178,7 +274,7 @@ uint32_t PbrScene::total_primitive_instances() const
   return total;
 }
 
-void PbrScene::write_instance_data(GltfPipeline::InstanceData* dst) const
+void PbrScene::write_instance_data(GltfPipeline::InstanceData* dst, const std::vector<uint32_t>* deformed_offsets) const
 {
   uint32_t cursor = 0;
   for(const auto &inst: m_instances)
@@ -191,10 +287,13 @@ void PbrScene::write_instance_data(GltfPipeline::InstanceData* dst) const
 
     for(std::size_t p = 0; p < prims.size(); ++p)
     {
-      GltfPipeline::InstanceData &out = dst[cursor++];
+      const uint32_t idx = cursor++;
+      GltfPipeline::InstanceData &out = dst[idx];
       out.transform = n.world_matrix;
       out.normal_transform = n.world_normal_matrix;
       out.material_index = p < inst.material_overrides.size() ? inst.material_overrides[p] : prims[p].material_index;
+      out.deformed_vertex_offset = (deformed_offsets && idx < deformed_offsets->size()) ? (*deformed_offsets)[idx] : 0xFFFFFFFFu;
+      out.rest_vertex_offset = uint32_t(prims[p].first_vertex);
     }
   }
 }

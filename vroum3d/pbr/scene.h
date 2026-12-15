@@ -48,6 +48,11 @@ struct MeshInstance
   uint32_t node_index = 0;
   bool visible = true;
   std::vector<uint32_t> material_overrides;
+  int32_t skin_index = -1;
+  std::vector<uint32_t> skin_nodes; // PbrScene node indices corresponding to asset->skins()[skin_index].joints
+  std::vector<float> morph_weights;
+
+  bool is_dynamic() const { return skin_index >= 0 || !morph_weights.empty(); }
 };
 
 struct DrawBatch
@@ -78,7 +83,9 @@ public:
   void update_transforms();
 
   uint32_t attach_mesh(uint32_t node_idx, const ModelAsset &asset, uint32_t mesh_index);
-  std::vector<uint32_t> instantiate_model(const ModelAsset &asset, int32_t root_parent = -1);
+  std::vector<uint32_t> instantiate_model(const ModelAsset &asset, int32_t root_parent = -1, std::vector<uint32_t>* out_node_map = nullptr,
+                                          std::vector<int32_t>* out_node_to_instance = nullptr);
+  void compute_skin_matrices(const MeshInstance &inst, std::vector<Math::mat4> &out_matrices) const;
 
   const SceneNode &node(uint32_t idx) const { return m_nodes.at(idx); }
 
@@ -99,7 +106,7 @@ public:
   uint32_t total_primitive_instances() const;
   uint32_t total_cluster_pairs() const;
   uint32_t total_cluster_pairs_for_asset(const ModelAsset &asset) const;
-  void write_instance_data(GltfPipeline::InstanceData* dst) const;
+  void write_instance_data(GltfPipeline::InstanceData* dst, const std::vector<uint32_t>* deformed_offsets = nullptr) const;
   void write_cluster_instance_pairs(ClusterInstancePair* dst) const;
   uint32_t write_cluster_instance_pairs_for_asset(const ModelAsset &asset, ClusterInstancePair* dst) const;
   std::vector<const ModelAsset*> collect_assets() const;

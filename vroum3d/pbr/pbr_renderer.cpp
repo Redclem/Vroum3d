@@ -39,8 +39,9 @@ void extract_frustum_planes_reverse_z(const mat4 &m, vec4 planes[6])
 
 PbrRenderer::PbrRenderer(DisplayInstance &instance, PipelineResource &pr) :
   m_instance(&instance), m_pipe_res(&pr), m_opaque_pipe(pr), m_blend_pipe(pr), m_cull_pipe(pr, Compute::PipelineInformation(pr, "cluster_cull.comp.spv")),
-  m_hiz_pipe(pr, Compute::PipelineInformation(pr, "hiz_reduce.comp.spv")), m_shadow_pipe(pr), m_shadow_pipe_alpha(pr), m_light_buf(instance),
-  m_dummy_hybrid_meta(instance), m_dummy_image(instance), m_hiz_image(instance), m_frames{FrameData(instance), FrameData(instance)}
+  m_hiz_pipe(pr, Compute::PipelineInformation(pr, "hiz_reduce.comp.spv")),
+  m_skin_morph_pipe(pr, Compute::PipelineInformation(pr, "skin_morph.comp.spv")), m_shadow_pipe(pr), m_shadow_pipe_alpha(pr), m_light_buf(instance),
+  m_dummy_ssbo(instance), m_dummy_image(instance), m_hiz_image(instance), m_frames{FrameData(instance), FrameData(instance)}
 {
   m_lights = ShadowMapManager::default_lights();
 }
@@ -120,17 +121,29 @@ void PbrRenderer::init(uint32_t max_instances, uint32_t max_cluster_pairs, uint3
   const VkDeviceSize light_buf_size = sizeof(uint32_t) + sizeof(vec3) + std::max(1u, max_lights) * sizeof(GltfPipeline::Light);
   m_light_buf.create_buffer(light_buf_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-  m_dummy_hybrid_meta.create_buffer(32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  m_dummy_ssbo.create_buffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
   set_lights(m_lights, m_ambient);
 
   const VkDeviceSize inst_size = std::max(1u, max_instances) * sizeof(GltfPipeline::InstanceData);
+  const VkDeviceSize deform_task_size = 4096 * sizeof(DeformTask);
+  const VkDeviceSize joint_mat_size = 4096 * sizeof(mat4);
+  const VkDeviceSize active_morph_size = 8192 * sizeof(ActiveMorph);
+  const VkDeviceSize deformed_vert_size = 65536 * sizeof(PackedVertex);
 
   for(auto &f: m_frames)
   {
     f.uniform_buf.create_buffer(sizeof(GltfPipeline::Uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.instance_buf.create_buffer(inst_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.deform_task_buf.create_buffer(deform_task_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.joint_matrix_buf.create_buffer(joint_mat_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.active_morph_buf.create_buffer(active_morph_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.deformed_vertex_buf.create_buffer(deformed_vert_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.dynamic_prepared = false;
 
     f.shadow_set0 = m_desc_pool->allocate_descriptor_set(m_shadow_pipe.descriptor_set_layout(0));
     f.shadow_alpha_set0 = m_desc_pool->allocate_descriptor_set(m_shadow_pipe_alpha.descriptor_set_layout(0));
@@ -162,14 +175,14 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
   AssetData &ad = it->second;
 
   const uint32_t n_frames = Instance::c_frames_in_flight;
-  const uint32_t max_sets = n_frames * 5 + 2;
+  const uint32_t max_sets = n_frames * 6 + 2;
   const uint32_t n_images = std::max(1u, uint32_t(asset.images().size()));
   const uint32_t n_samplers = std::max(1u, uint32_t(asset.samplers().size()));
   const uint32_t n_smaps = std::max(1u, uint32_t(m_lights.size()));
 
   std::vector<VkDescriptorPoolSize> pool_sizes{
     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n_frames * 3},
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, n_frames * 32},
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, n_frames * 42},
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, (1 << 18) + n_frames * n_smaps},
     {VK_DESCRIPTOR_TYPE_SAMPLER, 1 << 18},
   };
@@ -226,6 +239,7 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
     af.pbr_set0 = ad.desc_pool->allocate_descriptor_set(m_opaque_pipe.descriptor_set_layout(0), n_smaps);
     af.cull_set = ad.desc_pool->allocate_descriptor_set(m_cull_pipe.descriptor_set_layout(0));
     af.cull_set_p2 = ad.desc_pool->allocate_descriptor_set(m_cull_pipe.descriptor_set_layout(0));
+    af.skin_morph_set = ad.desc_pool->allocate_descriptor_set(m_skin_morph_pipe.descriptor_set_layout(0));
     af.pbr_set3 = ad.desc_pool->allocate_descriptor_set(m_opaque_pipe.descriptor_set_layout(3));
     af.shadow_set1 = ad.desc_pool->allocate_descriptor_set(m_shadow_pipe.descriptor_set_layout(1));
 
@@ -244,8 +258,7 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
         WriteBuffers<>({ds, 10, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t)}}),
         WriteBuffers<>({ds, 11, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.blend_indirect_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
         WriteBuffers<>({ds, 12, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.blend_key_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 13, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_dummy_hybrid_meta.buffer(), 0, VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 14, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.pair_buf.buffer(), 0, VK_WHOLE_SIZE}}));
+        WriteBuffers<>({ds, 13, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.pair_buf.buffer(), 0, VK_WHOLE_SIZE}}));
     };
 
     write_cull_set(af.cull_set, af.cull_uniform_buf.buffer());
@@ -257,6 +270,11 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
     std::vector<DescriptorImageInfo> default_shadow_infos{{VK_NULL_HANDLE, m_dummy_image.view(), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}};
     const auto &smap_infos = has_shadows ? shadow_infos : default_shadow_infos;
 
+    VkBuffer skin_buf = asset.has_skinning() ? VkBuffer(asset.buffer()) : m_dummy_ssbo.buffer();
+    VkDeviceSize skin_ofs = asset.has_skinning() ? asset.skin_offset() : 0;
+    VkBuffer morph_buf = asset.has_morphs() ? VkBuffer(asset.buffer()) : m_dummy_ssbo.buffer();
+    VkDeviceSize morph_ofs = asset.has_morphs() ? asset.morph_offset() : 0;
+
     update_descriptor_sets(
       m_instance->device(),
       WriteBuffers<>({af.pbr_set0, 0, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{f.uniform_buf.buffer(), 0, sizeof(GltfPipeline::Uniform)}}),
@@ -264,10 +282,19 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
       WriteImages<>({af.pbr_set0, 2, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{shadow_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
       WriteImages<>({af.pbr_set0, 3, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, smap_infos),
       WriteBuffers<>({af.pbr_set0, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.visible_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.skin_morph_set, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.vertex_offset(), VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.skin_morph_set, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{skin_buf, skin_ofs, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.skin_morph_set, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{morph_buf, morph_ofs, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.skin_morph_set, 3, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deform_task_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.skin_morph_set, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.joint_matrix_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.skin_morph_set, 5, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.active_morph_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.skin_morph_set, 6, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deformed_vertex_buf.buffer(), 0, VK_WHOLE_SIZE}}),
       WriteBuffers<>({af.pbr_set3, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
       WriteBuffers<>({af.pbr_set3, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.pbr_set3, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deformed_vertex_buf.buffer(), 0, VK_WHOLE_SIZE}}),
       WriteBuffers<>({af.shadow_set1, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.shadow_set1, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}));
+      WriteBuffers<>({af.shadow_set1, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.shadow_set1, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deformed_vertex_buf.buffer(), 0, VK_WHOLE_SIZE}}));
   }
 }
 
@@ -329,7 +356,7 @@ void PbrRenderer::destroy()
   m_dummy_sampler.destroy_with([&](VkSampler s) { vkDestroySampler(m_instance->device(), s, nullptr); });
   m_dummy_image.destroy();
 
-  m_dummy_hybrid_meta.destroy();
+  m_dummy_ssbo.destroy();
   m_light_buf.destroy();
   m_initialized = false;
 }
@@ -453,11 +480,13 @@ void PbrRenderer::render_dynamic_shadows(CommandBufferRef<> cmd_buf, PbrScene &s
 
   const uint32_t frame_idx = m_instance->next_frame();
   auto &f = m_frames[frame_idx];
+  prepare_dynamic_instances(cmd_buf, scene, frame_idx);
+
   const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);
   if(n_inst > 0)
   {
     auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(f.instance_buf.map());
-    scene.write_instance_data(inst_dst);
+    scene.write_instance_data(inst_dst, &f.deformed_offsets);
     f.instance_buf.flush_unmap();
   }
 
@@ -688,6 +717,130 @@ void PbrRenderer::build_hiz_pyramid(CommandBufferRef<> cmd_buf, uint32_t frame_i
   cmd_buf.cmd(vkCmdPipelineBarrier2, &di_post);
 }
 
+void PbrRenderer::prepare_dynamic_instances(CommandBufferRef<> cmd_buf, PbrScene &scene, uint32_t frame_idx)
+{
+  auto &f = m_frames[frame_idx];
+  if(f.dynamic_prepared)
+    return;
+
+  f.deformed_offsets.clear();
+  std::vector<DeformTask> tasks;
+  std::vector<const ModelAsset*> task_assets;
+  std::vector<mat4> joint_matrices;
+  std::vector<ActiveMorph> active_morphs;
+  std::vector<mat4> tmp_joints;
+  uint32_t deformed_vertex_cursor = 0;
+
+  for(const auto &inst: scene.mesh_instances())
+  {
+    if(!inst.visible || !inst.asset)
+      continue;
+
+    const auto &prims = inst.asset->meshes()[inst.mesh_index].primitives;
+    const bool has_skin_inst = inst.skin_index >= 0 && !inst.skin_nodes.empty();
+    const bool has_morph_weights = !inst.morph_weights.empty();
+
+    uint32_t joint_offset = 0;
+    if(has_skin_inst)
+    {
+      scene.compute_skin_matrices(inst, tmp_joints);
+      joint_offset = uint32_t(joint_matrices.size());
+      joint_matrices.insert(joint_matrices.end(), tmp_joints.begin(), tmp_joints.end());
+    }
+
+    uint32_t morph_offset = uint32_t(active_morphs.size());
+    uint32_t morph_count = 0;
+    if(has_morph_weights)
+    {
+      for(uint32_t t = 0; t < uint32_t(inst.morph_weights.size()); ++t)
+      {
+        const float w = inst.morph_weights[t];
+        if(std::abs(w) > 1e-5f)
+        {
+          active_morphs.push_back({t, w});
+          ++morph_count;
+        }
+      }
+    }
+
+    for(const auto &prim: prims)
+    {
+      const bool prim_skin = has_skin_inst && prim.has_skin;
+      const bool prim_morph = morph_count > 0 && prim.n_morph_targets > 0;
+      if(!prim_skin && !prim_morph)
+      {
+        f.deformed_offsets.push_back(0xFFFFFFFFu);
+        continue;
+      }
+
+      if(deformed_vertex_cursor + prim.n_vertex > 65536u || tasks.size() >= 4096u || joint_matrices.size() > 4096u || active_morphs.size() > 8192u)
+      {
+        f.deformed_offsets.push_back(0xFFFFFFFFu);
+        continue;
+      }
+
+      DeformTask task;
+      task.rest_vertex_offset = uint32_t(prim.first_vertex);
+      task.deformed_vertex_offset = deformed_vertex_cursor;
+      task.vertex_count = prim.n_vertex;
+      task.skin_vertex_offset = prim_skin ? prim.skin_vertex_offset : 0xFFFFFFFFu;
+      task.joint_matrix_offset = prim_skin ? joint_offset : 0u;
+      task.morph_delta_offset = prim_morph ? prim.morph_delta_offset : 0u;
+      task.active_morph_offset = prim_morph ? morph_offset : 0u;
+      task.active_morph_count = prim_morph ? morph_count : 0u;
+
+      f.deformed_offsets.push_back(deformed_vertex_cursor);
+      deformed_vertex_cursor += prim.n_vertex;
+      tasks.push_back(task);
+      task_assets.push_back(inst.asset);
+    }
+  }
+
+  if(!tasks.empty())
+  {
+    {
+      auto* dst = reinterpret_cast<DeformTask*>(f.deform_task_buf.map());
+      std::memcpy(dst, tasks.data(), tasks.size() * sizeof(DeformTask));
+      f.deform_task_buf.flush_unmap();
+    }
+    if(!joint_matrices.empty())
+    {
+      auto* dst = reinterpret_cast<mat4*>(f.joint_matrix_buf.map());
+      std::memcpy(dst, joint_matrices.data(), joint_matrices.size() * sizeof(mat4));
+      f.joint_matrix_buf.flush_unmap();
+    }
+    if(!active_morphs.empty())
+    {
+      auto* dst = reinterpret_cast<ActiveMorph*>(f.active_morph_buf.map());
+      std::memcpy(dst, active_morphs.data(), active_morphs.size() * sizeof(ActiveMorph));
+      f.active_morph_buf.flush_unmap();
+    }
+
+    cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_COMPUTE, m_skin_morph_pipe.pipeline());
+    for(uint32_t i = 0; i < uint32_t(tasks.size()); ++i)
+    {
+      auto it = m_assets.find(task_assets[i]);
+      if(it == m_assets.end())
+        continue;
+      auto &af = it->second.frames[frame_idx];
+      cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_COMPUTE, m_skin_morph_pipe.layout(), 0, 1, &af.skin_morph_set, 0, nullptr);
+      cmd_buf.cmd(vkCmdPushConstants, m_skin_morph_pipe.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0u, uint32_t(sizeof(uint32_t)), &i);
+      cmd_buf.cmd(vkCmdDispatch, (tasks[i].vertex_count + 63u) / 64u, 1u, 1u);
+    }
+
+    VkMemoryBarrier2 skin_to_vert{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                  nullptr,
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                  VK_ACCESS_2_SHADER_WRITE_BIT,
+                                  VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                                  VK_ACCESS_2_SHADER_READ_BIT};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 1, &skin_to_vert, 0, nullptr, 0, nullptr};
+    cmd_buf.cmd(vkCmdPipelineBarrier2, &di);
+  }
+
+  f.dynamic_prepared = true;
+}
+
 void PbrRenderer::render(CommandBufferRef<> cmd_buf, PbrScene &scene, const mat4 &view_proj, const vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h,
                          uint32_t debug_mode)
 {
@@ -722,6 +875,7 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
   const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);
   const uint32_t frame_idx = m_instance->next_frame();
   auto &f = m_frames[frame_idx];
+  prepare_dynamic_instances(cmd_buf, scene, frame_idx);
 
   // Upload shared Uniform & InstanceData
   {
@@ -735,7 +889,7 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
   if(n_inst > 0)
   {
     auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(f.instance_buf.map());
-    scene.write_instance_data(inst_dst);
+    scene.write_instance_data(inst_dst, &f.deformed_offsets);
     f.instance_buf.flush_unmap();
   }
 
@@ -913,4 +1067,6 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
     m_prev_znear = znear;
     m_hiz_valid = true;
   }
+
+  f.dynamic_prepared = false;
 }

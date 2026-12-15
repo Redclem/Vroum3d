@@ -116,6 +116,8 @@ void GltfLoader::load_scene_info(const char* file_pth)
   parse_model(file_pth, model);
 
   load_nodes(&model);
+  load_skins(&model);
+  load_animations(&model);
   extract_lights_and_cameras(&model);
 
   tg3_model_free(&model);
@@ -132,6 +134,8 @@ void GltfLoader::load_meshes(const char* file_pth)
   m_aabb = AABB();
 
   load_nodes(&model);
+  load_skins(&model);
+  load_animations(&model);
   extract_lights_and_cameras(&model);
   load_samplers(&model);
 
@@ -191,6 +195,13 @@ void GltfLoader::load_nodes(const tg3_model* model)
     m_nodes[nde].rotation = vec4(float(node.rotation[0]), float(node.rotation[1]), float(node.rotation[2]), float(node.rotation[3]));
     m_nodes[nde].scale = vec3(float(node.scale[0]), float(node.scale[1]), float(node.scale[2]));
     m_nodes[nde].mesh_index = node.mesh;
+    m_nodes[nde].skin_index = node.skin;
+    if(node.weights && node.weights_count > 0)
+    {
+      m_nodes[nde].weights.resize(node.weights_count);
+      for(uint32_t w = 0; w < node.weights_count; ++w)
+        m_nodes[nde].weights[w] = float(node.weights[w]);
+    }
     m_nodes[nde].children.reserve(node.children_count);
     for(auto child = node.children, end = node.children + node.children_count; child != end; ++child)
     {
@@ -245,6 +256,13 @@ void GltfLoader::load_nodes(const tg3_model* model)
 void GltfLoader::load_mesh(const tg3_model* model, const tg3_mesh* mesh_ptr, Mesh &mesh)
 {
   mesh.primitives.resize(mesh_ptr->primitives_count);
+  mesh.default_weights.clear();
+  if(mesh_ptr->weights && mesh_ptr->weights_count > 0)
+  {
+    mesh.default_weights.resize(mesh_ptr->weights_count);
+    for(uint32_t w = 0; w < mesh_ptr->weights_count; ++w)
+      mesh.default_weights[w] = float(mesh_ptr->weights[w]);
+  }
   mesh.aabb = AABB();
 
   for(uint32_t i_prim(0); i_prim != mesh_ptr->primitives_count; ++i_prim)
@@ -393,7 +411,7 @@ void GltfLoader::assemble_primitive(const tg3_model* model, const tg3_primitive*
   static_assert(sizeof(vec3) == 3 * sizeof(float));
   static_assert(sizeof(vec4) == 4 * sizeof(float));
 
-  int32_t position(-1), normal(-1), texcoord(-1), tangent(-1);
+  int32_t position(-1), normal(-1), texcoord(-1), tangent(-1), joints0(-1), weights0(-1);
 
   for(uint32_t i_att(0); i_att != prim_ptr->attributes_count; i_att++)
   {
@@ -404,6 +422,8 @@ void GltfLoader::assemble_primitive(const tg3_model* model, const tg3_primitive*
     else if(!strcmp(att.key.data, "NORMAL")) { normal = att.value; }
     else if(!strcmp(att.key.data, "TANGENT")) { tangent = att.value; }
     else if(!strcmp(att.key.data, "TEXCOORD_0")) { texcoord = att.value; }
+    else if(!strcmp(att.key.data, "JOINTS_0")) { joints0 = att.value; }
+    else if(!strcmp(att.key.data, "WEIGHTS_0")) { weights0 = att.value; }
   }
 
   if(position < 0) throw std::runtime_error("Could not assemble primitive, no POSITION attribute.");
@@ -436,6 +456,58 @@ void GltfLoader::assemble_primitive(const tg3_model* model, const tg3_primitive*
     load_attribute<float>(model, &uv_acc, reinterpret_cast<char*>(prim.geometry.uvs().data()), sizeof(vec2));
   }
 
+  if(joints0 >= 0 && weights0 >= 0)
+  {
+    const auto &j_acc = model->accessors[joints0];
+    const auto &w_acc = model->accessors[weights0];
+    const std::size_t vcount = prim.geometry.positions().size();
+    if(j_acc.count == vcount && w_acc.count == vcount)
+    {
+      prim.geometry.skin_vertices().resize(vcount);
+      load_attribute<uint32_t>(model, &j_acc, reinterpret_cast<char*>(prim.geometry.skin_vertices().data()), sizeof(SkinVertex));
+      load_attribute<float>(model, &w_acc, reinterpret_cast<char*>(&prim.geometry.skin_vertices()[0].weights), sizeof(SkinVertex));
+      for(auto &sv: prim.geometry.skin_vertices())
+      {
+        const float sum = sv.weights.x + sv.weights.y + sv.weights.z + sv.weights.w;
+        if(sum > 0.0f)
+        {
+          const float inv = 1.0f / sum;
+          sv.weights.x *= inv;
+          sv.weights.y *= inv;
+          sv.weights.z *= inv;
+          sv.weights.w *= inv;
+        }
+      }
+    }
+  }
+
+  if(prim_ptr->targets_count > 0 && prim_ptr->targets && prim_ptr->target_attribute_counts)
+  {
+    const std::size_t vcount = prim.geometry.positions().size();
+    prim.geometry.morph_targets().resize(prim_ptr->targets_count);
+    for(uint32_t t = 0; t < prim_ptr->targets_count; ++t)
+    {
+      auto &deltas = prim.geometry.morph_targets()[t];
+      deltas.resize(vcount);
+      const tg3_str_int_pair* t_attrs = prim_ptr->targets[t];
+      const uint32_t t_attr_count = prim_ptr->target_attribute_counts[t];
+      for(uint32_t a = 0; a < t_attr_count; ++a)
+      {
+        if(!t_attrs[a].key.data || t_attrs[a].value < 0)
+          continue;
+        const auto &acc = model->accessors[t_attrs[a].value];
+        if(acc.count != vcount)
+          continue;
+        if(!strcmp(t_attrs[a].key.data, "POSITION"))
+          load_attribute<float>(model, &acc, reinterpret_cast<char*>(&deltas[0].pos), sizeof(MorphDelta));
+        else if(!strcmp(t_attrs[a].key.data, "NORMAL"))
+          load_attribute<float>(model, &acc, reinterpret_cast<char*>(&deltas[0].normal), sizeof(MorphDelta));
+        else if(!strcmp(t_attrs[a].key.data, "TANGENT"))
+          load_attribute<float>(model, &acc, reinterpret_cast<char*>(&deltas[0].tangent), sizeof(MorphDelta));
+      }
+    }
+  }
+
   if(prim_ptr->indices >= 0)
   {
     const auto &idx_acc = model->accessors[prim_ptr->indices];
@@ -451,7 +523,137 @@ void GltfLoader::assemble_primitive(const tg3_model* model, const tg3_primitive*
   prim.has_normal = prim.geometry.has_normals();
   prim.has_uv = prim.geometry.has_uvs();
   prim.has_tangent = prim.geometry.has_tangents();
+  prim.has_skin = prim.geometry.has_skinning();
+  prim.n_morph_targets = prim.geometry.morph_target_count();
   prim.aabb = prim.geometry.aabb();
+}
+
+void GltfLoader::load_skins(const tg3_model* model)
+{
+  m_skins.clear();
+  m_skins.reserve(model->skins_count);
+  for(uint32_t i = 0; i < model->skins_count; ++i)
+  {
+    const tg3_skin &src = model->skins[i];
+    SkinDesc dst;
+    if(src.name.data && src.name.len > 0)
+      dst.name.assign(src.name.data, src.name.len);
+    dst.skeleton = src.skeleton;
+    dst.joints.resize(src.joints_count);
+    for(uint32_t j = 0; j < src.joints_count; ++j)
+      dst.joints[j] = uint32_t(src.joints[j]);
+
+    if(src.inverse_bind_matrices >= 0 && uint32_t(src.inverse_bind_matrices) < model->accessors_count)
+    {
+      const auto &acc = model->accessors[src.inverse_bind_matrices];
+      dst.inverse_bind_matrices.resize(acc.count, mat4::identity());
+      load_attribute<float>(model, &acc, reinterpret_cast<char*>(dst.inverse_bind_matrices.data()), sizeof(mat4));
+    }
+    if(dst.inverse_bind_matrices.size() < dst.joints.size())
+      dst.inverse_bind_matrices.resize(dst.joints.size(), mat4::identity());
+
+    m_skins.push_back(std::move(dst));
+  }
+}
+
+void GltfLoader::load_animations(const tg3_model* model)
+{
+  m_animations.clear();
+  m_animations.reserve(model->animations_count);
+  for(uint32_t i = 0; i < model->animations_count; ++i)
+  {
+    const tg3_animation &src = model->animations[i];
+    AnimationClip clip;
+    if(src.name.data && src.name.len > 0)
+      clip.name.assign(src.name.data, src.name.len);
+
+    // Determine output stride per sampler from channels referencing it
+    std::vector<uint32_t> sampler_strides(src.samplers_count, 0);
+    clip.channels.reserve(src.channels_count);
+    for(uint32_t c = 0; c < src.channels_count; ++c)
+    {
+      const tg3_animation_channel &ch_src = src.channels[c];
+      if(ch_src.sampler < 0 || uint32_t(ch_src.sampler) >= src.samplers_count || ch_src.target.node < 0)
+        continue;
+
+      AnimationChannel ch;
+      ch.sampler_index = uint32_t(ch_src.sampler);
+      ch.target_node = ch_src.target.node;
+      if(ch_src.target.path.data)
+      {
+        if(!strncmp(ch_src.target.path.data, "translation", ch_src.target.path.len))
+        {
+          ch.path = AnimationChannel::Path::TRANSLATION;
+          sampler_strides[ch.sampler_index] = 3;
+        }
+        else if(!strncmp(ch_src.target.path.data, "rotation", ch_src.target.path.len))
+        {
+          ch.path = AnimationChannel::Path::ROTATION;
+          sampler_strides[ch.sampler_index] = 4;
+        }
+        else if(!strncmp(ch_src.target.path.data, "scale", ch_src.target.path.len))
+        {
+          ch.path = AnimationChannel::Path::SCALE;
+          sampler_strides[ch.sampler_index] = 3;
+        }
+        else if(!strncmp(ch_src.target.path.data, "weights", ch_src.target.path.len))
+        {
+          ch.path = AnimationChannel::Path::WEIGHTS;
+        }
+        else
+          continue;
+      }
+      else
+        continue;
+
+      clip.channels.push_back(ch);
+    }
+
+    clip.samplers.resize(src.samplers_count);
+    for(uint32_t s = 0; s < src.samplers_count; ++s)
+    {
+      const tg3_animation_sampler &s_src = src.samplers[s];
+      AnimationSampler &s_dst = clip.samplers[s];
+      if(s_src.interpolation.data)
+      {
+        if(!strncmp(s_src.interpolation.data, "STEP", s_src.interpolation.len))
+          s_dst.interpolation = AnimationSampler::Interpolation::STEP;
+        else if(!strncmp(s_src.interpolation.data, "CUBICSPLINE", s_src.interpolation.len))
+          s_dst.interpolation = AnimationSampler::Interpolation::CUBICSPLINE;
+        else
+          s_dst.interpolation = AnimationSampler::Interpolation::LINEAR;
+      }
+
+      if(s_src.input >= 0 && uint32_t(s_src.input) < model->accessors_count)
+      {
+        const auto &in_acc = model->accessors[s_src.input];
+        s_dst.inputs.resize(in_acc.count);
+        load_attribute<float>(model, &in_acc, reinterpret_cast<char*>(s_dst.inputs.data()), sizeof(float));
+        if(!s_dst.inputs.empty())
+          clip.duration = std::max(clip.duration, s_dst.inputs.back());
+      }
+
+      if(s_src.output >= 0 && uint32_t(s_src.output) < model->accessors_count)
+      {
+        const auto &out_acc = model->accessors[s_src.output];
+        const uint32_t n_comp = uint32_t(tg3_num_components(out_acc.type));
+        s_dst.outputs.resize(out_acc.count * n_comp);
+        load_attribute<float>(model, &out_acc, reinterpret_cast<char*>(s_dst.outputs.data()), n_comp * sizeof(float));
+        if(sampler_strides[s] != 0)
+        {
+          s_dst.value_stride = sampler_strides[s];
+        }
+        else if(!s_dst.inputs.empty())
+        {
+          const std::size_t mult = (s_dst.interpolation == AnimationSampler::Interpolation::CUBICSPLINE) ? 3 : 1;
+          const std::size_t denom = s_dst.inputs.size() * mult;
+          s_dst.value_stride = denom > 0 ? uint32_t(s_dst.outputs.size() / denom) : 0;
+        }
+      }
+    }
+
+    m_animations.push_back(std::move(clip));
+  }
 }
 
 void GltfLoader::destroy()
@@ -477,6 +679,8 @@ void GltfLoader::destroy()
   m_textures.clear();
   m_images.clear();
   m_nodes.clear();
+  m_skins.clear();
+  m_animations.clear();
   m_samplers.clear();
   m_lights.clear();
   m_cameras.clear();
@@ -487,8 +691,12 @@ void GltfLoader::destroy()
   m_index_offset = 0;
   m_cluster_index_offset = 0;
   m_cluster_offset = 0;
+  m_skin_offset = 0;
+  m_morph_offset = 0;
   m_n_clusters = 0;
   m_n_cluster_indices = 0;
+  m_n_skin_vertices = 0;
+  m_n_morph_deltas = 0;
   m_aabb = AABB();
 }
 
@@ -884,6 +1092,7 @@ void GltfLoader::pack_primitive_data()
 {
   std::size_t n_vertices(0), n_indexes(0), n_primitives(0);
   std::size_t n_clusters(0), n_cluster_indexes(0);
+  std::size_t n_skin_vertices(0), n_morph_deltas(0);
 
   for(auto &mesh: m_meshes)
   {
@@ -894,6 +1103,19 @@ void GltfLoader::pack_primitive_data()
       prim.first_vertex = n_vertices;
       prim.first_index = n_indexes;
       prim.prim_index = static_cast<uint32_t>(n_primitives++);
+      prim.has_skin = prim.geometry.has_skinning();
+      prim.n_morph_targets = prim.geometry.morph_target_count();
+
+      if(prim.has_skin)
+      {
+        prim.skin_vertex_offset = static_cast<uint32_t>(n_skin_vertices);
+        n_skin_vertices += prim.n_vertex;
+      }
+      if(prim.n_morph_targets > 0)
+      {
+        prim.morph_delta_offset = static_cast<uint32_t>(n_morph_deltas);
+        n_morph_deltas += std::size_t(prim.n_morph_targets) * prim.n_vertex;
+      }
 
       n_vertices += prim.n_vertex;
       n_indexes += prim.n_index;
@@ -904,14 +1126,18 @@ void GltfLoader::pack_primitive_data()
 
   m_n_clusters = static_cast<uint32_t>(n_clusters);
   m_n_cluster_indices = static_cast<uint32_t>(n_cluster_indexes);
+  m_n_skin_vertices = static_cast<uint32_t>(n_skin_vertices);
+  m_n_morph_deltas = static_cast<uint32_t>(n_morph_deltas);
 
   m_material_offset = align_storage_size(n_primitives * c_instance_size);
   m_vertex_offset = align_storage_size(m_material_offset + m_materials.size() * c_material_size);
   m_index_offset = align_storage_size(m_vertex_offset + n_vertices * c_vertex_size);
   m_cluster_index_offset = align_storage_size(m_index_offset + n_indexes * c_index_size);
   m_cluster_offset = align_storage_size(m_cluster_index_offset + n_cluster_indexes * c_index_size);
+  m_skin_offset = align_storage_size(m_cluster_offset + n_clusters * sizeof(GpuCluster));
+  m_morph_offset = align_storage_size(m_skin_offset + n_skin_vertices * sizeof(SkinVertex));
 
-  m_primitive_data_size = m_cluster_offset + n_clusters * sizeof(GpuCluster);
+  m_primitive_data_size = m_morph_offset + n_morph_deltas * sizeof(MorphDelta);
 
   m_primitive_data = std::make_unique<char[]>(m_primitive_data_size);
 
@@ -934,6 +1160,18 @@ void GltfLoader::pack_primitive_data()
 
       prim.geometry.pack_interleaved_vertices(vertex_out);
       prim.geometry.export_indices(index_out, 0);
+
+      if(prim.has_skin)
+      {
+        auto* skin_out = reinterpret_cast<SkinVertex*>(m_primitive_data.get() + m_skin_offset + prim.skin_vertex_offset * sizeof(SkinVertex));
+        prim.geometry.export_skin_vertices(skin_out);
+      }
+
+      if(prim.n_morph_targets > 0)
+      {
+        auto* morph_out = reinterpret_cast<MorphDelta*>(m_primitive_data.get() + m_morph_offset + prim.morph_delta_offset * sizeof(MorphDelta));
+        prim.geometry.export_morph_deltas(morph_out);
+      }
 
       if(prim.geometry.cluster_count() > 0)
       {

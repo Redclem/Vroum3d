@@ -125,9 +125,10 @@ void GeometryProcessor::process(const mat4 &transform, const mat3 &normal_transf
 
   pass_normalize_indices();
 
-  if(config.apply_transforms) { pass_apply_transforms(transform, normal_transform); }
+  const bool apply_tx = config.apply_transforms && !is_dynamic();
+  if(apply_tx) { pass_apply_transforms(transform, normal_transform); }
 
-  pass_compute_aabb(transform, config.apply_transforms);
+  pass_compute_aabb(transform, apply_tx);
 
   const bool need_tangents = config.generate_missing_tangents && m_tangents.empty() && !m_uvs.empty();
 
@@ -240,9 +241,38 @@ void GeometryProcessor::apply_vertex_remap(const unsigned int* remap, std::size_
     m_uvs = std::move(new_uvs);
   }
 
+  if(m_skin_vertices.size() == src_vertex_count)
+  {
+    std::vector<SkinVertex> new_skin(unique_vertices);
+    meshopt_remapVertexBuffer(new_skin.data(), m_skin_vertices.data(), src_vertex_count, sizeof(SkinVertex), remap);
+    m_skin_vertices = std::move(new_skin);
+  }
+
+  for(auto &morph: m_morph_targets)
+  {
+    if(morph.size() == src_vertex_count)
+    {
+      std::vector<MorphDelta> new_morph(unique_vertices);
+      meshopt_remapVertexBuffer(new_morph.data(), morph.data(), src_vertex_count, sizeof(MorphDelta), remap);
+      morph = std::move(new_morph);
+    }
+  }
+
   std::vector<index_t> new_indices(index_count);
   meshopt_remapIndexBuffer(new_indices.data(), src_indices, index_count, remap);
   m_indices = std::move(new_indices);
+}
+
+void GeometryProcessor::gather_dynamic_corners(std::size_t n_corners)
+{
+  const std::size_t src_vertex_count = m_positions.size();
+  if(m_skin_vertices.size() == src_vertex_count)
+    m_skin_vertices = gather_corners(m_skin_vertices, m_indices, n_corners);
+  for(auto &morph: m_morph_targets)
+  {
+    if(morph.size() == src_vertex_count)
+      morph = gather_corners(morph, m_indices, n_corners);
+  }
 }
 
 void GeometryProcessor::weld_streams(const index_t* src_indices, std::size_t index_count)
@@ -250,17 +280,22 @@ void GeometryProcessor::weld_streams(const index_t* src_indices, std::size_t ind
   const std::size_t src_vertex_count = m_positions.size();
   if(src_vertex_count == 0 || index_count == 0) return;
 
-  std::array<meshopt_Stream, 4> streams{};
-  std::size_t stream_count = 0;
+  std::vector<meshopt_Stream> streams;
+  streams.reserve(5 + m_morph_targets.size());
 
-  streams[stream_count++] = {m_positions.data(), sizeof(vec3), sizeof(vec3)};
-  if(m_normals.size() == src_vertex_count) streams[stream_count++] = {m_normals.data(), sizeof(vec3), sizeof(vec3)};
-  if(m_tangents.size() == src_vertex_count) streams[stream_count++] = {m_tangents.data(), sizeof(vec4), sizeof(vec4)};
-  if(m_uvs.size() == src_vertex_count) streams[stream_count++] = {m_uvs.data(), sizeof(vec2), sizeof(vec2)};
+  streams.push_back({m_positions.data(), sizeof(vec3), sizeof(vec3)});
+  if(m_normals.size() == src_vertex_count) streams.push_back({m_normals.data(), sizeof(vec3), sizeof(vec3)});
+  if(m_tangents.size() == src_vertex_count) streams.push_back({m_tangents.data(), sizeof(vec4), sizeof(vec4)});
+  if(m_uvs.size() == src_vertex_count) streams.push_back({m_uvs.data(), sizeof(vec2), sizeof(vec2)});
+  if(m_skin_vertices.size() == src_vertex_count) streams.push_back({m_skin_vertices.data(), sizeof(SkinVertex), sizeof(SkinVertex)});
+  for(const auto &morph: m_morph_targets)
+  {
+    if(morph.size() == src_vertex_count) streams.push_back({morph.data(), sizeof(MorphDelta), sizeof(MorphDelta)});
+  }
 
   std::vector<unsigned int> remap(src_vertex_count);
   const std::size_t unique_vertices =
-    meshopt_generateVertexRemapMulti(remap.data(), src_indices, index_count, src_vertex_count, streams.data(), stream_count);
+    meshopt_generateVertexRemapMulti(remap.data(), src_indices, index_count, src_vertex_count, streams.data(), streams.size());
 
   apply_vertex_remap(remap.data(), unique_vertices, src_indices, index_count);
 }
@@ -334,6 +369,7 @@ void GeometryProcessor::pass_generate_normals(bool flat_normals)
       unindexed_normals[f * 3 + 2] = face_n;
     }
 
+    gather_dynamic_corners(n_corners);
     m_positions = std::move(unindexed_positions);
     m_normals = std::move(unindexed_normals);
     m_tangents = std::move(unindexed_tangents);
@@ -369,6 +405,7 @@ void GeometryProcessor::pass_generate_tangents()
 
   // MikkTSpace returns unindexed per-corner tangents; expand streams and re-index via meshoptimizer
   // so vertices with split tangent frames / handedness seams are preserved without overwriting.
+  gather_dynamic_corners(n_corners);
   m_positions = gather_corners(m_positions, m_indices, n_corners);
   m_normals = gather_corners(m_normals, m_indices, n_corners);
   m_uvs = gather_corners(m_uvs, m_indices, n_corners);
@@ -522,8 +559,8 @@ void GeometryProcessor::pass_build_meshlets(const GeometryProcessConfig &config)
     m_lods[0].meshlet_count = static_cast<uint32_t>(current_level.size());
   }
 
-  // Stage 3: Nanite-style bottom-up Cluster LoD DAG
-  if(config.generate_cluster_dag && current_level.size() > 1)
+  // Stage 3: Nanite-style bottom-up Cluster LoD DAG (skip for dynamic skinned/morphed meshes)
+  if(config.generate_cluster_dag && !is_dynamic() && current_level.size() > 1)
   {
     // Position remap collapses UV/normal seams so partitioning & boundary locking see true geometric adjacency
     std::vector<unsigned int> pos_remap(vcount);
@@ -993,16 +1030,17 @@ void GeometryProcessor::export_cluster_indices(index_t* dst) const
 void GeometryProcessor::export_gpu_clusters(GpuCluster* dst, uint32_t base_index_offset, uint32_t base_vertex_offset, uint32_t instance_id, uint32_t alpha_mode,
                                             uint32_t first_cluster_id) const
 {
+  const bool dynamic = is_dynamic();
   for(std::size_t i = 0; i != m_clusters.size(); ++i)
   {
     const auto &c = m_clusters[i];
     dst[i] = GpuCluster{
       .cull_center = c.cull_center,
-      .cull_radius = c.cull_radius,
+      .cull_radius = dynamic ? -1.0f : c.cull_radius,
       .cone_apex = c.cone_apex,
       .lod_error = c.lod_error,
       .cone_axis = c.cone_axis,
-      .cone_cutoff = c.cone_cutoff,
+      .cone_cutoff = dynamic ? 2.0f : c.cone_cutoff,
       .lod_center = c.lod_center,
       .lod_radius = c.lod_radius,
       .parent_center = c.parent_center,
@@ -1016,6 +1054,23 @@ void GeometryProcessor::export_gpu_clusters(GpuCluster* dst, uint32_t base_index
       .lod_level = c.lod_level,
       .cluster_id = first_cluster_id + static_cast<uint32_t>(i),
     };
+  }
+}
+
+void GeometryProcessor::export_skin_vertices(SkinVertex* dst) const
+{
+  if(!m_skin_vertices.empty()) { std::copy(m_skin_vertices.begin(), m_skin_vertices.end(), dst); }
+}
+
+void GeometryProcessor::export_morph_deltas(MorphDelta* dst) const
+{
+  const std::size_t vcount = m_positions.size();
+  for(std::size_t t = 0; t != m_morph_targets.size(); ++t)
+  {
+    if(m_morph_targets[t].size() == vcount && vcount > 0)
+    {
+      std::copy(m_morph_targets[t].begin(), m_morph_targets[t].end(), dst + t * vcount);
+    }
   }
 }
 
@@ -1039,6 +1094,10 @@ void GeometryProcessor::release_cpu_buffers()
   m_uvs.shrink_to_fit();
   m_indices.clear();
   m_indices.shrink_to_fit();
+  m_skin_vertices.clear();
+  m_skin_vertices.shrink_to_fit();
+  m_morph_targets.clear();
+  m_morph_targets.shrink_to_fit();
   m_lods.clear();
   m_lods.shrink_to_fit();
   m_meshlets.clear();

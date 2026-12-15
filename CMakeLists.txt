@@ -118,6 +118,7 @@ add_library(vroum3d STATIC
 	vroum3d/gui/element.cpp
 	vroum3d/gui/font.cpp
 
+  vroum3d/pbr/animation.cpp
   vroum3d/pbr/geometry_processor.cpp
   vroum3d/pbr/gltf.cpp
   vroum3d/pbr/model_asset.cpp
@@ -151,6 +152,7 @@ endif()
 
 target_compile_options(vroum3d PRIVATE ${VROUM3D_CXXFLAGS})
 target_link_libraries(vroum3d PUBLIC SDL3::SDL3 volk::volk spirv-reflect-static meshoptimizer tinygltf stb mikktspace ktx)
+target_include_directories(vroum3d PUBLIC "${spirv_reflect_SOURCE_DIR}")
 target_include_directories(vroum3d INTERFACE vroum3d ext)
 
 find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -193,37 +195,9 @@ function(add_shader sh)
   add_dependencies(vroum3d_shaders "shader_${sh}")
 endfunction()
 
-function(add_example ex_name)
+add_subdirectory(examples)
 
-	add_executable(${ex_name} "examples/${ex_name}.cpp")
-
-	target_link_libraries(${ex_name} vroum3d vroum3d_shaders)
-
-	target_link_options(${ex_name} PRIVATE ${EXEC_LINK_OPTS})
-
-	target_compile_options(${ex_name} PRIVATE ${VROUM3D_CXXFLAGS})
-endfunction()
-
-if(VROUM3D_EXAMPLES)
-  add_example(gui)
-  add_example(gui_empty)
-  add_example(gui_font)
-  add_example(gui_grid)
-  add_example(gui_dyn_text)
-  add_example(gui_widgets)
-  add_example(gui_text_entry)
-  add_example(empty_pipeline)
-  add_example(instance)
-  add_example(pipeman)
-  add_example(simple_pipeline)
-  add_example(static)
-  add_example(bench_allocator)
-  add_example(accel_struct)
-  add_example(ray_query)
-  add_example(pbr_scene)
-
-  set(VROUM3D_SHADERS ON)
-endif()
+add_subdirectory(tests)
 
 find_package(Doxygen)
 if (DOXYGEN_FOUND AND VROUM3D_DOCS)
@@ -234,43 +208,7 @@ if (DOXYGEN_FOUND AND VROUM3D_DOCS)
   )
 endif()
 
-
-function(add_exec_test test_name)
-
-	add_executable(test_${test_name} "tests/${test_name}.cpp")
-
-	target_link_libraries(test_${test_name} vroum3d vroum3d_shaders)
-
-	target_link_options(test_${test_name} PRIVATE ${EXEC_LINK_OPTS})
-
-	target_compile_options(test_${test_name} PRIVATE "${VROUM3D_CXXFLAGS}")
-	target_compile_definitions(test_${test_name} PRIVATE "VROUM3D_TESTING")
-
-	add_test(NAME ${test_name} COMMAND test_${test_name})
-endfunction()
-
 if(VROUM3D_TESTS)
-  add_exec_test(allocator_log)
-  add_exec_test(allocator)
-  add_exec_test(allocator_nooverlap)
-  add_exec_test(allocator_fsb)
-  add_exec_test(bag_simple)
-  add_exec_test(buffer)
-  add_exec_test(vecs)
-  add_exec_test(mats)
-  add_exec_test(pipeline)
-  add_exec_test(descriptor_sets)
-  add_exec_test(compute_pipeline)
-  add_exec_test(large_buffers)
-  add_exec_test(submit_semaphore)
-  add_exec_test(gui_elements)
-  add_exec_test(geometry_processor)
-  add_exec_test(pbr_scene)
-
-  set(VROUM3D_SHADERS ON)
-endif()
-
-if(VROUM3D_SHADERS)
   add_shader(empty.frag)
   add_shader(empty.vert)
   add_shader(simple.frag)
@@ -289,6 +227,7 @@ add_shader(gui_textured.frag)
 add_shader(gui_text.frag)
 add_shader(cluster_cull.comp)
 add_shader(hiz_reduce.comp)
+add_shader(skin_morph.comp)
 add_shader(pbr.frag)
 add_shader(pbr.vert)
 add_shader(shadow.frag)
