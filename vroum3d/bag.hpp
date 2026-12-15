@@ -74,6 +74,8 @@ public:
 
     operator bool() const { return tget != nullptr; }
 
+    void* raw() const { return tget; }
+
     const auto &operator*() const { return tget->element; }
 
     const auto* operator->() const { return &tget->element; }
@@ -162,6 +164,8 @@ public:
     p->next = m_next_free;
     m_next_free = p;
   }
+
+  static ptr_t from_raw(void* raw) { return ptr_t(static_cast<SubbagElement*>(raw)); }
 
   std::size_t n_subbags() const
   {

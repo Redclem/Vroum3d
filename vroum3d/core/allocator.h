@@ -6,12 +6,14 @@
 #include "vkutil.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <malloc.h>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
@@ -66,6 +68,9 @@ public:
 
   static constexpr std::size_t c_mem_idx_bit_width = 8;
 
+  static constexpr std::uint32_t c_deferred_drain_count = 64;
+  static constexpr VkDeviceSize c_deferred_drain_bytes = c_largest_block_size / 4; // 64 MiB
+
   static_assert(c_n_mem_types <= (1 << c_mem_idx_bit_width));
 
 private:
@@ -85,10 +90,8 @@ private:
     device_block_ptr_t prev, next;
     bool visible : 1, coherent : 1;
     std::uint32_t n_mapped = 0;
+    std::mutex map_mutex;
   };
-
-  device_blocks_t m_device_blocks;
-  device_blocks_t::ptr_t m_first_device_block;
 
   struct MemBlock;
 
@@ -163,42 +166,37 @@ private:
 
   using primary_bin_t = PrimaryBin;
 
-  bit_field_t m_free_prim_bins = 0;
+  struct alignas(64) MemoryPool
+  {
+    std::mutex alloc_mutex;
+    primary_bin_t prim_bin;
+    block_bag_t bag;
+    device_blocks_t device_blocks;
+    device_block_ptr_t first_device_block = nullptr;
 
-  using prim_bins_t = std::array<primary_bin_t, c_n_mem_types>;
+    std::atomic<void*> deferred_free_head{nullptr};
+    std::atomic<std::uint32_t> deferred_free_count{0};
+    std::atomic<VkDeviceSize> deferred_free_bytes{0};
+  };
 
-  prim_bins_t m_prim_bins;
-  block_bag_t m_bag;
+  std::array<MemoryPool, c_n_mem_types> m_pools;
 
   bool m_enable_device_address = false;
 
-  // Only call when associated memory index is empty. Returns a new block allocated in a new device block without inserting it in the pools.
+  // Locked helpers (caller must hold m_pools[idx].alloc_mutex)
   block_ptr_t allocate_fresh_block(std::uint32_t index);
-
-  // Allocate device block with given index and size
   device_block_ptr_t allocate_device_block(std::uint32_t index, VkDeviceSize size = c_largest_block_size, void* pnext = nullptr);
-
   void free_device_block(device_block_ptr_t block);
-
-  // Insert block (usually after allocating part of it) in pools
   void insert_block(std::uint32_t mem_idx, block_ptr_t block) { insert_block(mem_idx, block, PrimaryBin::addr(block->size)); }
-
-  // Insert block (usually after allocating part of it) in pools
   void insert_block(std::uint32_t mem_idx, block_ptr_t block, PrimaryBin::addr_t addr);
-
-  // Get block from smallest matching pool / list (removes it)
   block_ptr_t get_block(std::uint32_t mem_idx, VkDeviceSize size);
-
-  // Split block (reduce size to given size, returns block following)
   block_ptr_t split_block(VkDeviceSize newsize, block_ptr_t block);
-
-  /* Try to merge block with physical neighbors and insert it in free blocks list
-   * \return The previous block if the block was merged with the previous one (and thus this one was deleted)
-   */
   block_ptr_t merge_insert(block_ptr_t block);
+  void free_immediate_locked(block_ptr_t b);
+  void free_dedicated_locked(block_ptr_t b);
+  void drain_deferred_frees_locked(std::uint32_t mem_idx);
 
-  /* Free block
-   * Block should be unmapped! */
+  /* Queue block for deferred free (lock-free; Block should be unmapped!) */
   void free(block_ptr_t b);
 
   // Allocate Memory
@@ -280,7 +278,10 @@ public:
   allocated_memory_t allocate_dedicated(const VkMemoryRequirements &mr, VkMemoryPropertyFlags mf, void* pnext = nullptr)
   { return allocate_dedicated(find_mem_index(mr, mf), mr.size, pnext); }
 
-  void free_dedicated(block_ptr_t b);
+  void free_dedicated(block_ptr_t b) { free(b); }
+
+  /** Opportunistically drain deferred frees across idle memory pools (non-blocking). */
+  void collect();
 
   /** Flush mapped memory.
    * Already checks if memory is coherent to avoid superfluous API calls.*/

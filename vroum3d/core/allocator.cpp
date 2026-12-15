@@ -25,6 +25,8 @@ void Allocator::init(VkDevice dev, VkPhysicalDevice pdev)
 
 Allocator::device_block_ptr_t Allocator::allocate_device_block(std::uint32_t idx, VkDeviceSize size, void* pnext)
 {
+  auto &pool = m_pools[idx];
+
   union mh_t
   {
     VkDeviceMemory dm;
@@ -35,7 +37,7 @@ Allocator::device_block_ptr_t Allocator::allocate_device_block(std::uint32_t idx
     operator std::uint64_t() const { return mh; }
   } mh;
 
-  auto device_block = m_device_blocks.allocate();
+  auto device_block = pool.device_blocks.allocate();
 
   if constexpr(!c_dry_allocation)
   {
@@ -60,20 +62,21 @@ Allocator::device_block_ptr_t Allocator::allocate_device_block(std::uint32_t idx
   device_block->visible = m_mem_props.memoryTypes[idx].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   device_block->coherent = m_mem_props.memoryTypes[idx].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
-  if(m_first_device_block)
-    m_first_device_block->prev = device_block;
+  if(pool.first_device_block)
+    pool.first_device_block->prev = device_block;
 
-  device_block->next = m_first_device_block;
-  m_first_device_block = device_block;
+  device_block->next = pool.first_device_block;
+  pool.first_device_block = device_block;
 
   return device_block;
 }
 
 Allocator::block_ptr_t Allocator::allocate_fresh_block(std::uint32_t idx)
 {
+  auto &pool = m_pools[idx];
   auto device_block = allocate_device_block(idx);
 
-  block_ptr_t new_block = m_bag.allocate();
+  block_ptr_t new_block = pool.bag.allocate();
 
   new_block->size = c_largest_block_size;
   new_block->offset = 0;
@@ -86,20 +89,28 @@ Allocator::block_ptr_t Allocator::allocate_fresh_block(std::uint32_t idx)
 
 void Allocator::destroy()
 {
-  if constexpr(!c_dry_allocation)
+  for(std::uint32_t idx = 0; idx < c_n_mem_types; ++idx)
   {
-    if constexpr(c_testing)
-    {
-      if(m_first_device_block)
-        throw std::runtime_error("Allocator has allocated device blocks at destruction");
-    }
+    auto &pool = m_pools[idx];
+    std::lock_guard<std::mutex> lock(pool.alloc_mutex);
+    drain_deferred_frees_locked(idx);
 
-    for(device_block_ptr_t b(m_first_device_block); b;)
+    if constexpr(!c_dry_allocation)
     {
-      vkFreeMemory(m_device, b->mem_handle, nullptr);
-      auto tmp = b->next;
-      m_device_blocks.release(b);
-      b = tmp;
+      if constexpr(c_testing)
+      {
+        if(pool.first_device_block)
+          throw std::runtime_error("Allocator has allocated device blocks at destruction");
+      }
+
+      for(device_block_ptr_t b(pool.first_device_block); b;)
+      {
+        vkFreeMemory(m_device, b->mem_handle, nullptr);
+        auto tmp = b->next;
+        pool.device_blocks.release(b);
+        b = tmp;
+      }
+      pool.first_device_block = nullptr;
     }
   }
 }
@@ -108,7 +119,7 @@ void Allocator::insert_block(std::uint32_t mem_idx, block_ptr_t block, PrimaryBi
 {
   assert(block->size + block->offset <= c_largest_block_size);
 
-  auto &bin = m_prim_bins[mem_idx];
+  auto &bin = m_pools[mem_idx].prim_bin;
   block_ptr_t &oldblock = bin.head_ptr_at(addr);
 
   assert(!oldblock || oldblock->list_prev == nullptr);
@@ -133,7 +144,7 @@ void Allocator::insert_block(std::uint32_t mem_idx, block_ptr_t block, PrimaryBi
 
 Allocator::block_ptr_t Allocator::get_block(std::uint32_t mem_idx, VkDeviceSize size)
 {
-  auto &bin = m_prim_bins[mem_idx];
+  auto &bin = m_pools[mem_idx].prim_bin;
   auto [idx_prim, idx_sec] = bin.addr(size);
 
   // Increment bin
@@ -200,6 +211,11 @@ Allocator::block_ptr_t Allocator::allocate_inner(std::uint32_t mem_idx, VkDevice
   if(size > c_largest_block_size)
     throw std::runtime_error("Allocation of GPU memory block larger than maximum block size");
 
+  auto &pool = m_pools[mem_idx];
+  std::lock_guard<std::mutex> lock(pool.alloc_mutex);
+  if(pool.deferred_free_head.load(std::memory_order_relaxed) != nullptr)
+    drain_deferred_frees_locked(mem_idx);
+
   auto block = get_block(mem_idx, size + alignment - 1);
 
   // Align
@@ -231,7 +247,7 @@ Allocator::block_ptr_t Allocator::allocate_inner(std::uint32_t mem_idx, VkDevice
     }
     else
     { // Create new free block
-      auto nb = m_bag.allocate();
+      auto nb = m_pools[mem_idx].bag.allocate();
       nb->size = added_bytes;
       nb->offset = block->offset;
       nb->mem_handle = block->mem_handle;
@@ -266,7 +282,7 @@ Allocator::block_ptr_t Allocator::allocate_inner(std::uint32_t mem_idx, VkDevice
 Allocator::block_ptr_t Allocator::split_block(VkDeviceSize size, block_ptr_t block)
 {
   assert(block->size >= size);
-  block_ptr_t remain_block = m_bag.allocate();
+  block_ptr_t remain_block = m_pools[block->mem_idx].bag.allocate();
 
   remain_block->size = block->size - size;
   remain_block->mem_handle = block->mem_handle;
@@ -311,7 +327,7 @@ Allocator::block_ptr_t Allocator::merge_insert(block_ptr_t b)
     // Adjust block size
     b->size += next_block->size;
 
-    m_bag.release(next_block);
+    m_pools[b->mem_idx].bag.release(next_block);
   }
 
   if(auto prev_block = b->phys_prev; prev_block && prev_block->free)
@@ -330,7 +346,7 @@ Allocator::block_ptr_t Allocator::merge_insert(block_ptr_t b)
     // Adjust block size and offset
     prev_block->size += b->size;
 
-    m_bag.release(b);
+    m_pools[b->mem_idx].bag.release(b);
 
     b = prev_block;
   }
@@ -343,7 +359,7 @@ void Allocator::remove_free_list(block_ptr_t removed)
   // Remove from the free list; either it has a previous block in free list or not
   if(!removed->list_prev) // Find it ourselves
   {
-    auto &prim_bin = m_prim_bins[removed->mem_idx];
+    auto &prim_bin = m_pools[removed->mem_idx].prim_bin;
     auto addr = prim_bin.addr(removed->size);
     auto &list_head = prim_bin.head_ptr_at(addr); // List head is this block
     assert(list_head == removed);
@@ -372,11 +388,11 @@ void Allocator::remove_free_list(block_ptr_t removed)
   }
 }
 
-void Allocator::free(block_ptr_t b)
+void Allocator::free_immediate_locked(block_ptr_t b)
 {
   if(b->dedicated)
   {
-    free_dedicated(b);
+    free_dedicated_locked(b);
     return;
   }
 
@@ -384,30 +400,94 @@ void Allocator::free(block_ptr_t b)
 
   if(b->size == c_largest_block_size)
   {
+    auto &pool = m_pools[b->mem_idx];
     free_device_block(b->device_memory_block);
-    m_bag.release(b);
+    pool.bag.release(b);
   }
   else
     insert_block(b->mem_idx, b);
 }
 
+void Allocator::drain_deferred_frees_locked(std::uint32_t mem_idx)
+{
+  auto &pool = m_pools[mem_idx];
+  void* head_raw = pool.deferred_free_head.exchange(nullptr, std::memory_order_acquire);
+  if(!head_raw)
+    return;
+
+  std::uint32_t drained_count = 0;
+  VkDeviceSize drained_bytes = 0;
+
+  block_ptr_t cur = block_bag_t::from_raw(head_raw);
+  while(cur)
+  {
+    block_ptr_t next = cur->list_next;
+    cur->list_next = nullptr;
+    drained_count++;
+    drained_bytes += cur->size;
+    free_immediate_locked(cur);
+    cur = next;
+  }
+
+  pool.deferred_free_count.fetch_sub(drained_count, std::memory_order_relaxed);
+  pool.deferred_free_bytes.fetch_sub(drained_bytes, std::memory_order_relaxed);
+}
+
+void Allocator::free(block_ptr_t b)
+{
+  auto &pool = m_pools[b->mem_idx];
+  const VkDeviceSize b_size = b->size;
+
+  void* expected = pool.deferred_free_head.load(std::memory_order_relaxed);
+  do
+  {
+    b->list_next = block_bag_t::from_raw(expected);
+  } while(!pool.deferred_free_head.compare_exchange_weak(expected, b.raw(), std::memory_order_release, std::memory_order_relaxed));
+
+  const auto count = pool.deferred_free_count.fetch_add(1, std::memory_order_relaxed) + 1;
+  const auto bytes = pool.deferred_free_bytes.fetch_add(b_size, std::memory_order_relaxed) + b_size;
+
+  if(count >= c_deferred_drain_count || bytes >= c_deferred_drain_bytes)
+  {
+    std::unique_lock<std::mutex> lock(pool.alloc_mutex, std::try_to_lock);
+    if(lock.owns_lock())
+      drain_deferred_frees_locked(b->mem_idx);
+  }
+}
+
+void Allocator::collect()
+{
+  for(std::uint32_t idx = 0; idx < c_n_mem_types; ++idx)
+  {
+    auto &pool = m_pools[idx];
+    if(pool.deferred_free_head.load(std::memory_order_relaxed) == nullptr)
+      continue;
+    std::unique_lock<std::mutex> lock(pool.alloc_mutex, std::try_to_lock);
+    if(lock.owns_lock())
+      drain_deferred_frees_locked(idx);
+  }
+}
+
 void Allocator::free_device_block(device_block_ptr_t block)
 {
-  if(block == m_first_device_block)
-    m_first_device_block = block->next;
+  auto &pool = m_pools[block->idx];
+  if(block == pool.first_device_block)
+    pool.first_device_block = block->next;
   else
     block->prev->next = block->next;
 
   if(block->next)
     block->next->prev = block->prev;
 
-  vkFreeMemory(m_device, block->mem_handle, nullptr);
-  m_device_blocks.release(block);
+  if constexpr(!c_dry_allocation)
+    vkFreeMemory(m_device, block->mem_handle, nullptr);
+  pool.device_blocks.release(block);
 }
 
 char* Allocator::map(block_ptr_t block)
 {
   auto dev_block = block->device_memory_block;
+  std::lock_guard<std::mutex> lock(dev_block->map_mutex);
   if(dev_block->mapped_addr)
   {
     dev_block->n_mapped++;
@@ -424,11 +504,13 @@ char* Allocator::map(block_ptr_t block)
 void Allocator::unmap(block_ptr_t block)
 {
   auto dev_block = block->device_memory_block;
+  std::lock_guard<std::mutex> lock(dev_block->map_mutex);
 
   if(dev_block->n_mapped == 1)
   {
     vkUnmapMemory(m_device, dev_block->mem_handle);
     dev_block->mapped_addr = nullptr;
+    dev_block->n_mapped = 0;
   }
   else
     dev_block->n_mapped--;
@@ -468,9 +550,14 @@ void Allocator::invalidate_inner(block_ptr_t block)
 
 Allocator::allocated_memory_t Allocator::allocate_dedicated(uint32_t mem_idx, VkDeviceSize s, void* pnext)
 {
+  auto &pool = m_pools[mem_idx];
+  std::lock_guard<std::mutex> lock(pool.alloc_mutex);
+  if(pool.deferred_free_head.load(std::memory_order_relaxed) != nullptr)
+    drain_deferred_frees_locked(mem_idx);
+
   auto dev_block = allocate_device_block(mem_idx, s, pnext);
 
-  auto block = m_bag.allocate();
+  auto block = pool.bag.allocate();
 
   block->size = s;
   block->offset = 0;
@@ -483,10 +570,11 @@ Allocator::allocated_memory_t Allocator::allocate_dedicated(uint32_t mem_idx, Vk
   return block;
 }
 
-void Allocator::free_dedicated(block_ptr_t b)
+void Allocator::free_dedicated_locked(block_ptr_t b)
 {
+  auto &pool = m_pools[b->mem_idx];
   free_device_block(b->device_memory_block);
-  m_bag.release(b);
+  pool.bag.release(b);
 }
 
 } // namespace Vroum3d::Core
