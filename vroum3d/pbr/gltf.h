@@ -195,6 +195,7 @@ public:
 
   struct Mesh
   {
+    std::string name;
     std::vector<Primitive> primitives;
     std::vector<float> default_weights;
     mat4 transform = mat4::identity();
@@ -209,6 +210,7 @@ public:
 
   struct Node
   {
+    std::string name;
     dmat4 matrix;
     dmat3 normal_matrix;
     mat4 local_matrix = mat4::identity();

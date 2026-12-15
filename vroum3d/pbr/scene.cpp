@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 
 using namespace Vroum3d::Math;
 using namespace Vroum3d::Pbr;
@@ -182,22 +183,22 @@ uint32_t PbrScene::attach_mesh(uint32_t node_idx, const ModelAsset &asset, uint3
   return idx;
 }
 
-std::vector<uint32_t> PbrScene::instantiate_model(const ModelAsset &asset, int32_t root_parent, std::vector<uint32_t>* out_node_map,
-                                                std::vector<int32_t>* out_node_to_instance)
+SceneObject PbrScene::instantiate_model(const ModelAsset &asset, const Transform &t, int32_t root_parent)
 {
   const auto &src_nodes = asset.nodes();
-  std::vector<uint32_t> node_map(src_nodes.size(), 0);
-  std::vector<int32_t> node_to_inst(src_nodes.size(), -1);
-  std::vector<uint32_t> created_instances;
+  ObjectRecord rec;
+  rec.asset = &asset;
+  rec.root_node = create_node(root_parent, t);
+  rec.node_map.resize(src_nodes.size(), 0);
+  rec.node_to_instance.assign(src_nodes.size(), -1);
 
-  // Create nodes first so parent indices are valid regardless of node order
   for(std::size_t i = 0; i < src_nodes.size(); ++i)
   {
-    Transform t{src_nodes[i].translation, src_nodes[i].rotation, src_nodes[i].scale};
-    node_map[i] = create_node(-1, t);
+    Transform nt{src_nodes[i].translation, src_nodes[i].rotation, src_nodes[i].scale};
+    rec.node_map[i] = create_node(-1, nt);
     if(src_nodes[i].has_matrix)
     {
-      auto &n = m_nodes[node_map[i]];
+      auto &n = m_nodes[rec.node_map[i]];
       n.local_matrix_override = src_nodes[i].local_matrix;
       n.local_normal_override = src_nodes[i].local_normal_matrix;
       n.has_matrix_override = true;
@@ -206,13 +207,12 @@ std::vector<uint32_t> PbrScene::instantiate_model(const ModelAsset &asset, int32
 
   for(std::size_t i = 0; i < src_nodes.size(); ++i)
   {
-    int32_t parent_idx = src_nodes[i].parent >= 0 ? int32_t(node_map[src_nodes[i].parent]) : root_parent;
-    if(parent_idx >= 0)
-      set_parent(node_map[i], parent_idx);
+    int32_t parent_idx = src_nodes[i].parent >= 0 ? int32_t(rec.node_map[src_nodes[i].parent]) : int32_t(rec.root_node);
+    set_parent(rec.node_map[i], parent_idx);
 
     if(src_nodes[i].mesh_index >= 0 && std::size_t(src_nodes[i].mesh_index) < asset.meshes().size())
     {
-      uint32_t inst_idx = attach_mesh(node_map[i], asset, uint32_t(src_nodes[i].mesh_index));
+      uint32_t inst_idx = attach_mesh(rec.node_map[i], asset, uint32_t(src_nodes[i].mesh_index));
       auto &inst = m_instances[inst_idx];
 
       if(!src_nodes[i].weights.empty())
@@ -226,20 +226,254 @@ std::vector<uint32_t> PbrScene::instantiate_model(const ModelAsset &asset, int32
         const auto &skin = asset.skins()[inst.skin_index];
         inst.skin_nodes.reserve(skin.joints.size());
         for(uint32_t j_node: skin.joints)
-          inst.skin_nodes.push_back(j_node < node_map.size() ? node_map[j_node] : node_map[i]);
+          inst.skin_nodes.push_back(j_node < rec.node_map.size() ? rec.node_map[j_node] : rec.node_map[i]);
       }
 
-      node_to_inst[i] = int32_t(inst_idx);
-      created_instances.push_back(inst_idx);
+      rec.node_to_instance[i] = int32_t(inst_idx);
+      rec.instances.push_back(inst_idx);
     }
   }
 
-  if(out_node_map)
-    *out_node_map = std::move(node_map);
-  if(out_node_to_instance)
-    *out_node_to_instance = std::move(node_to_inst);
+  const uint32_t obj_id = uint32_t(m_objects.size());
+  m_objects.push_back(std::move(rec));
+  return SceneObject(this, obj_id);
+}
 
-  return created_instances;
+SceneObject PbrScene::instantiate_mesh(const ModelAsset &asset, std::string_view mesh_name, const Transform &t, int32_t root_parent)
+{
+  const int32_t idx = asset.find_mesh(mesh_name);
+  if(idx < 0)
+    return {};
+  return instantiate_mesh(asset, uint32_t(idx), t, root_parent);
+}
+
+SceneObject PbrScene::instantiate_mesh(const ModelAsset &asset, uint32_t mesh_index, const Transform &t, int32_t root_parent)
+{
+  if(mesh_index >= asset.meshes().size())
+    return {};
+
+  ObjectRecord rec;
+  rec.asset = &asset;
+  rec.root_node = create_node(root_parent, t);
+
+  const uint32_t inst_idx = attach_mesh(rec.root_node, asset, mesh_index);
+  m_instances[inst_idx].morph_weights = asset.meshes()[mesh_index].default_weights;
+  rec.instances.push_back(inst_idx);
+
+  const uint32_t obj_id = uint32_t(m_objects.size());
+  m_objects.push_back(std::move(rec));
+  return SceneObject(this, obj_id);
+}
+
+SceneObject PbrScene::attach_skinned_mesh(const SceneObject &skeleton_owner, const ModelAsset &part_asset, std::string_view mesh_name)
+{
+  const int32_t idx = part_asset.find_mesh(mesh_name);
+  if(idx < 0)
+    return {};
+  return attach_skinned_mesh(skeleton_owner, part_asset, uint32_t(idx));
+}
+
+SceneObject PbrScene::attach_skinned_mesh(const SceneObject &skeleton_owner, const ModelAsset &part_asset, uint32_t mesh_index)
+{
+  if(!skeleton_owner.valid() || mesh_index >= part_asset.meshes().size())
+    return {};
+
+  ObjectRecord rec;
+  rec.asset = &part_asset;
+  rec.root_node = create_node(int32_t(skeleton_owner.root_node()), {});
+
+  const uint32_t inst_idx = attach_mesh(rec.root_node, part_asset, mesh_index);
+  auto &inst = m_instances[inst_idx];
+  inst.morph_weights = part_asset.meshes()[mesh_index].default_weights;
+
+  for(const auto &src_node: part_asset.nodes())
+  {
+    if(src_node.mesh_index == int32_t(mesh_index) && src_node.skin_index >= 0 && std::size_t(src_node.skin_index) < part_asset.skins().size())
+    {
+      inst.skin_index = src_node.skin_index;
+      const auto &skin = part_asset.skins()[inst.skin_index];
+      inst.skin_nodes.reserve(skin.joints.size());
+      for(uint32_t j_node: skin.joints)
+      {
+        int32_t mapped = -1;
+        if(j_node < part_asset.nodes().size() && !part_asset.nodes()[j_node].name.empty())
+          mapped = skeleton_owner.find_bone_node(part_asset.nodes()[j_node].name);
+        inst.skin_nodes.push_back(mapped >= 0 ? uint32_t(mapped) : rec.root_node);
+      }
+      break;
+    }
+  }
+
+  rec.instances.push_back(inst_idx);
+  const uint32_t obj_id = uint32_t(m_objects.size());
+  m_objects.push_back(std::move(rec));
+  return SceneObject(this, obj_id);
+}
+
+void PbrScene::update_animations(float dt)
+{
+  for(auto &obj: m_objects)
+  {
+    if(obj.has_animation)
+      obj.anim_player.advance(dt, *this);
+  }
+}
+
+bool SceneObject::valid() const { return m_scene != nullptr && m_id < m_scene->m_objects.size(); }
+
+uint32_t SceneObject::root_node() const { return m_scene->m_objects[m_id].root_node; }
+
+const ModelAsset* SceneObject::asset() const { return m_scene->m_objects[m_id].asset; }
+
+void SceneObject::set_position(const vec3 &pos) { m_scene->set_node_translation(root_node(), pos); }
+
+void SceneObject::translate(const vec3 &delta)
+{
+  const uint32_t rn = root_node();
+  m_scene->set_node_translation(rn, m_scene->node(rn).local.translation + delta);
+}
+
+vec3 SceneObject::position() const { return m_scene->node(root_node()).local.translation; }
+
+void SceneObject::set_rotation(const vec4 &quat) { m_scene->set_node_rotation(root_node(), quat); }
+
+void SceneObject::set_euler(float yaw, float pitch, float roll)
+{
+  const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f);
+  const float cp = std::cos(pitch * 0.5f), sp = std::sin(pitch * 0.5f);
+  const float cr = std::cos(roll * 0.5f), sr = std::sin(roll * 0.5f);
+  vec4 q{
+    cy * sp * cr + sy * cp * sr,
+    sy * cp * cr - cy * sp * sr,
+    cy * cp * sr - sy * sp * cr,
+    cy * cp * cr + sy * sp * sr,
+  };
+  set_rotation(q);
+}
+
+vec4 SceneObject::rotation() const { return m_scene->node(root_node()).local.rotation; }
+
+void SceneObject::set_scale(const vec3 &s) { m_scene->set_node_scale(root_node(), s); }
+
+vec3 SceneObject::scale() const { return m_scene->node(root_node()).local.scale; }
+
+void SceneObject::set_transform(const Transform &t) { m_scene->set_node_transform(root_node(), t); }
+
+const mat4 &SceneObject::world_matrix() const { return m_scene->node(root_node()).world_matrix; }
+
+vec3 SceneObject::world_position() const
+{
+  const mat4 &m = world_matrix();
+  return {m[0][3], m[1][3], m[2][3]};
+}
+
+void SceneObject::set_visible(bool visible)
+{
+  for(uint32_t inst_idx: m_scene->m_objects[m_id].instances)
+    m_scene->mesh_instance(inst_idx).visible = visible;
+}
+
+void SceneObject::attach_to(const SceneObject &parent)
+{
+  if(!valid() || !parent.valid())
+    return;
+  m_scene->set_parent(root_node(), int32_t(parent.root_node()));
+}
+
+int32_t SceneObject::find_bone_node(std::string_view bone_name) const
+{
+  if(!valid())
+    return -1;
+  const auto &rec = m_scene->m_objects[m_id];
+  if(!rec.asset)
+    return -1;
+  const int32_t src_idx = rec.asset->find_node(bone_name);
+  if(src_idx < 0 || std::size_t(src_idx) >= rec.node_map.size())
+    return -1;
+  return int32_t(rec.node_map[src_idx]);
+}
+
+bool SceneObject::attach_to_bone(const SceneObject &parent, std::string_view bone_name)
+{
+  if(!valid() || !parent.valid())
+    return false;
+  const int32_t bone_node = parent.find_bone_node(bone_name);
+  if(bone_node < 0)
+    return false;
+  m_scene->set_parent(root_node(), bone_node);
+  return true;
+}
+
+void SceneObject::detach()
+{
+  if(valid())
+    m_scene->set_parent(root_node(), -1);
+}
+
+bool SceneObject::play_animation(std::string_view clip_name, bool loop, float speed)
+{
+  if(!valid())
+    return false;
+  const auto* a = asset();
+  if(!a)
+    return false;
+  const int32_t idx = a->find_animation(clip_name);
+  if(idx < 0)
+    return false;
+  return play_animation(std::size_t(idx), loop, speed);
+}
+
+bool SceneObject::play_animation(std::size_t clip_index, bool loop, float speed)
+{
+  if(!valid())
+    return false;
+  auto &rec = m_scene->m_objects[m_id];
+  if(!rec.asset || clip_index >= rec.asset->animations().size())
+    return false;
+  rec.anim_player.bind(rec.asset->animations()[clip_index], rec.node_map, rec.node_to_instance);
+  rec.anim_player.set_loop(loop);
+  rec.anim_player.set_speed(speed);
+  rec.has_animation = true;
+  return true;
+}
+
+void SceneObject::stop_animation()
+{
+  if(valid())
+    m_scene->m_objects[m_id].has_animation = false;
+}
+
+void SceneObject::set_animation_time(float time)
+{
+  if(!valid())
+    return;
+  auto &rec = m_scene->m_objects[m_id];
+  if(rec.has_animation)
+  {
+    rec.anim_player.set_time(time);
+    rec.anim_player.apply(*m_scene);
+  }
+}
+
+void SceneObject::set_morph_weight(uint32_t target_index, float weight)
+{
+  if(!valid())
+    return;
+  for(uint32_t inst_idx: m_scene->m_objects[m_id].instances)
+  {
+    auto &mw = m_scene->mesh_instance(inst_idx).morph_weights;
+    if(target_index >= mw.size())
+      mw.resize(target_index + 1, 0.0f);
+    mw[target_index] = weight;
+  }
+}
+
+void SceneObject::set_morph_weights(const std::vector<float> &weights)
+{
+  if(!valid())
+    return;
+  for(uint32_t inst_idx: m_scene->m_objects[m_id].instances)
+    m_scene->mesh_instance(inst_idx).morph_weights = weights;
 }
 
 void PbrScene::compute_skin_matrices(const MeshInstance &inst, std::vector<mat4> &out_matrices) const
@@ -402,6 +636,7 @@ void PbrScene::collect_draw_batches(std::vector<DrawBatch> &out) const
 
 void PbrScene::clear()
 {
+  m_objects.clear();
   m_instances.clear();
   m_nodes.clear();
 }

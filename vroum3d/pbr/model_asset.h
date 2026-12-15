@@ -12,6 +12,8 @@
 #include "gltf_pipeline.hpp"
 
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <vector>
 #include <vulkan/vulkan_core.h>
 
@@ -65,6 +67,7 @@ public:
 
   struct MeshDesc
   {
+    std::string name;
     std::vector<PrimitiveDesc> primitives;
     std::vector<float> default_weights;
     AABB aabb;
@@ -72,6 +75,7 @@ public:
 
   struct NodeDesc
   {
+    std::string name;
     vec3 translation{0.0f, 0.0f, 0.0f};
     vec4 rotation{0.0f, 0.0f, 0.0f, 1.0f};
     vec3 scale{1.0f, 1.0f, 1.0f};
@@ -134,6 +138,10 @@ public:
   const std::vector<SkinDesc> &skins() const { return m_skins; }
 
   const std::vector<AnimationClip> &animations() const { return m_animations; }
+
+  int32_t find_mesh(std::string_view name) const;
+  int32_t find_node(std::string_view name) const;
+  int32_t find_animation(std::string_view name) const;
 
   const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
 

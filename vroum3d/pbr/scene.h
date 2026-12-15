@@ -3,10 +3,12 @@
 
 #include "../math/mat.hpp"
 #include "../math/vec.hpp"
+#include "animation.h"
 #include "gltf_pipeline.hpp"
 #include "model_asset.h"
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace Vroum3d::Pbr
@@ -65,11 +67,67 @@ struct DrawBatch
   uint32_t alpha_mode = 0;
 };
 
+class PbrScene;
+
 /**
- * Scene graph managing hierarchical SceneNodes and MeshInstances backed by ModelAssets.
+ * Lightweight handle to an instantiated object (model, single mesh, or modular part) inside a PbrScene.
+ */
+class SceneObject {
+public:
+  SceneObject() = default;
+  SceneObject(PbrScene* scene, std::uint32_t id) : m_scene(scene), m_id(id) {}
+
+  bool valid() const;
+  explicit operator bool() const { return valid(); }
+
+  std::uint32_t id() const { return m_id; }
+
+  std::uint32_t root_node() const;
+  const ModelAsset* asset() const;
+
+  void set_position(const Math::vec3 &pos);
+  void translate(const Math::vec3 &delta);
+  Math::vec3 position() const;
+
+  void set_rotation(const Math::vec4 &quat);
+  void set_euler(float yaw, float pitch, float roll = 0.0f);
+  Math::vec4 rotation() const;
+
+  void set_scale(const Math::vec3 &s);
+  void set_scale(float uniform_scale) { set_scale(Math::vec3(uniform_scale)); }
+  Math::vec3 scale() const;
+
+  void set_transform(const Transform &t);
+  const Math::mat4 &world_matrix() const;
+  Math::vec3 world_position() const;
+
+  void set_visible(bool visible);
+
+  void attach_to(const SceneObject &parent);
+  bool attach_to_bone(const SceneObject &parent, std::string_view bone_name);
+  void detach();
+  std::int32_t find_bone_node(std::string_view bone_name) const;
+
+  bool play_animation(std::string_view clip_name, bool loop = true, float speed = 1.0f);
+  bool play_animation(std::size_t clip_index, bool loop = true, float speed = 1.0f);
+  void stop_animation();
+  void set_animation_time(float time);
+
+  void set_morph_weight(std::uint32_t target_index, float weight);
+  void set_morph_weights(const std::vector<float> &weights);
+
+private:
+  PbrScene* m_scene = nullptr;
+  std::uint32_t m_id = 0xFFFFFFFFu;
+};
+
+/**
+ * Scene graph managing hierarchical SceneNodes, MeshInstances, and SceneObjects backed by ModelAssets.
  * Supports both pre-placed glTF hierarchies and runtime-spawned/animated objects.
  */
 class PbrScene {
+  friend class SceneObject;
+
 public:
   uint32_t create_node(int32_t parent = -1, const Transform &t = {});
   void set_parent(uint32_t node_idx, int32_t new_parent);
@@ -83,8 +141,13 @@ public:
   void update_transforms();
 
   uint32_t attach_mesh(uint32_t node_idx, const ModelAsset &asset, uint32_t mesh_index);
-  std::vector<uint32_t> instantiate_model(const ModelAsset &asset, int32_t root_parent = -1, std::vector<uint32_t>* out_node_map = nullptr,
-                                          std::vector<int32_t>* out_node_to_instance = nullptr);
+  SceneObject instantiate_model(const ModelAsset &asset, const Transform &t = {}, int32_t root_parent = -1);
+  SceneObject instantiate_mesh(const ModelAsset &asset, std::string_view mesh_name, const Transform &t = {}, int32_t root_parent = -1);
+  SceneObject instantiate_mesh(const ModelAsset &asset, uint32_t mesh_index, const Transform &t = {}, int32_t root_parent = -1);
+  SceneObject attach_skinned_mesh(const SceneObject &skeleton_owner, const ModelAsset &part_asset, std::string_view mesh_name);
+  SceneObject attach_skinned_mesh(const SceneObject &skeleton_owner, const ModelAsset &part_asset, uint32_t mesh_index);
+
+  void update_animations(float dt);
   void compute_skin_matrices(const MeshInstance &inst, std::vector<Math::mat4> &out_matrices) const;
 
   const SceneNode &node(uint32_t idx) const { return m_nodes.at(idx); }
@@ -115,10 +178,22 @@ public:
   void clear();
 
 private:
+  struct ObjectRecord
+  {
+    const ModelAsset* asset = nullptr;
+    uint32_t root_node = 0;
+    std::vector<uint32_t> node_map;
+    std::vector<int32_t> node_to_instance;
+    std::vector<uint32_t> instances;
+    AnimationPlayer anim_player;
+    bool has_animation = false;
+  };
+
   void update_node_recursive(uint32_t node_idx, const Math::mat4 &parent_world, const Math::mat3 &parent_normal, bool parent_dirty);
 
   std::vector<SceneNode> m_nodes;
   std::vector<MeshInstance> m_instances;
+  std::vector<ObjectRecord> m_objects;
 };
 
 } // namespace Vroum3d::Pbr

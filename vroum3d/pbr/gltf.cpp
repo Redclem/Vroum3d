@@ -191,6 +191,8 @@ void GltfLoader::load_nodes(const tg3_model* model)
   for(uint32_t nde(0); nde != model->nodes_count; ++nde)
   {
     auto &node = model->nodes[nde];
+    if(node.name.data && node.name.len > 0)
+      m_nodes[nde].name.assign(node.name.data, node.name.len);
     m_nodes[nde].translation = vec3(float(node.translation[0]), float(node.translation[1]), float(node.translation[2]));
     m_nodes[nde].rotation = vec4(float(node.rotation[0]), float(node.rotation[1]), float(node.rotation[2]), float(node.rotation[3]));
     m_nodes[nde].scale = vec3(float(node.scale[0]), float(node.scale[1]), float(node.scale[2]));
@@ -255,6 +257,10 @@ void GltfLoader::load_nodes(const tg3_model* model)
 
 void GltfLoader::load_mesh(const tg3_model* model, const tg3_mesh* mesh_ptr, Mesh &mesh)
 {
+  if(mesh_ptr->name.data && mesh_ptr->name.len > 0)
+    mesh.name.assign(mesh_ptr->name.data, mesh_ptr->name.len);
+  else
+    mesh.name.clear();
   mesh.primitives.resize(mesh_ptr->primitives_count);
   mesh.default_weights.clear();
   if(mesh_ptr->weights && mesh_ptr->weights_count > 0)

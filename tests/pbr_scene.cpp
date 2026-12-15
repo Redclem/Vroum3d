@@ -79,5 +79,26 @@ int main(int, char*[])
     check(approx(eye_in_view.x, 0.0f) && approx(eye_in_view.y, 0.0f) && approx(eye_in_view.z, 0.0f));
   }
 
+  // SceneObject & ModelAsset name lookups
+  {
+    check(moved_asset.find_mesh("missing") == -1);
+    check(moved_asset.find_node("missing") == -1);
+    check(moved_asset.find_animation("missing") == -1);
+
+    SceneObject invalid_obj;
+    check(!invalid_obj.valid());
+
+    SceneObject obj_a = scene.instantiate_model(moved_asset, Transform{{1.0f, 2.0f, 3.0f}});
+    SceneObject obj_b = scene.instantiate_model(moved_asset, Transform{{4.0f, 0.0f, 0.0f}});
+    check(obj_a.valid() && obj_b.valid());
+
+    obj_b.attach_to(obj_a);
+    obj_a.translate({0.0f, 1.0f, 0.0f});
+    scene.update_transforms();
+    const vec3 wb = obj_b.world_position();
+    check(approx(wb.x, 5.0f) && approx(wb.y, 3.0f) && approx(wb.z, 3.0f));
+    check(!obj_b.attach_to_bone(obj_a, "RightHand"));
+  }
+
   return 0;
 }

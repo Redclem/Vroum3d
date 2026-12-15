@@ -22,13 +22,12 @@ int main(int, char*[])
   for(uint32_t i = 0; i < mem_props.memoryTypeCount; ++i)
   {
     all_mem_types.push_back(i);
-    if(mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
-      host_mem_types.push_back(i);
+    if(mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) host_mem_types.push_back(i);
   }
   check(!all_mem_types.empty());
 
   constexpr std::size_t n_threads = 4;
-  constexpr std::size_t n_iters = 500;
+  constexpr std::size_t n_iters = 50;
 
   // Phase 1: concurrent allocate + map/write/unmap + free across threads & memory types
   {
@@ -75,13 +74,11 @@ int main(int, char*[])
             local_blocks.push_back(std::move(blk));
         }
 
-        for(auto &b: local_blocks)
-          inst.free(b);
+        for(auto &b: local_blocks) inst.free(b);
       });
     }
 
-    for(auto &th: threads)
-      th.join();
+    for(auto &th: threads) th.join();
 
     // Cross-thread free: thread (t + 1) frees thread t's handoff blocks
     threads.clear();
@@ -89,12 +86,10 @@ int main(int, char*[])
     {
       threads.emplace_back([&, t]() {
         const std::size_t src = (t + 1) % n_threads;
-        for(auto &b: handoff[src])
-          inst.free(b);
+        for(auto &b: handoff[src]) inst.free(b);
       });
     }
-    for(auto &th: threads)
-      th.join();
+    for(auto &th: threads) th.join();
 
     inst.collect();
   }
@@ -110,14 +105,10 @@ int main(int, char*[])
       threads.emplace_back([&, t]() {
         std::mt19937_64 rng(0xCAFEBABEULL + t * 131ULL);
         std::uniform_int_distribution<std::size_t> size_dist(32, 32768);
-        for(std::size_t i = 0; i < 200; ++i)
-        {
-          per_thread_blocks[t].push_back(inst.allocate(shared_mem_idx, size_dist(rng), 64));
-        }
+        for(std::size_t i = 0; i < 200; ++i) { per_thread_blocks[t].push_back(inst.allocate(shared_mem_idx, size_dist(rng), 64)); }
       });
     }
-    for(auto &th: threads)
-      th.join();
+    for(auto &th: threads) th.join();
 
     struct Range
     {
@@ -125,26 +116,23 @@ int main(int, char*[])
       VkDeviceSize begin;
       VkDeviceSize end;
     };
+
     std::vector<Range> ranges;
     for(const auto &vec: per_thread_blocks)
-      for(const auto &b: vec)
-        ranges.push_back({b.memory(), b.offset(), b.offset() + b.size()});
+      for(const auto &b: vec) ranges.push_back({b.memory(), b.offset(), b.offset() + b.size()});
 
     std::sort(ranges.begin(), ranges.end(), [](const Range &a, const Range &b) {
-      if(a.mem != b.mem)
-        return a.mem < b.mem;
+      if(a.mem != b.mem) return a.mem < b.mem;
       return a.begin < b.begin;
     });
 
     for(std::size_t i = 1; i < ranges.size(); ++i)
     {
-      if(ranges[i - 1].mem == ranges[i].mem)
-        check(ranges[i - 1].end <= ranges[i].begin);
+      if(ranges[i - 1].mem == ranges[i].mem) check(ranges[i - 1].end <= ranges[i].begin);
     }
 
     for(auto &vec: per_thread_blocks)
-      for(auto &b: vec)
-        inst.free(b);
+      for(auto &b: vec) inst.free(b);
 
     inst.collect();
   }

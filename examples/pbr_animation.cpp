@@ -20,15 +20,12 @@ int main(int argc, char* argv[])
   ModelAsset asset = ModelAsset::load(inst, model_path);
 
   PbrScene scene;
-  std::vector<uint32_t> node_map;
-  std::vector<int32_t> node_to_inst;
-  scene.instantiate_model(asset, -1, &node_map, &node_to_inst);
+  SceneObject character = scene.instantiate_model(asset);
 
-  AnimationPlayer player;
   std::size_t current_clip = 0;
   if(!asset.animations().empty())
   {
-    player.bind(asset.animations()[0], node_map, node_to_inst);
+    character.play_animation(0);
     std::cout << "Loaded " << asset.animations().size() << " animation clip(s); playing [0] " << asset.animations()[0].name << " ("
               << asset.animations()[0].duration << "s)\n";
   }
@@ -100,7 +97,7 @@ int main(int argc, char* argv[])
           if(idx < asset.animations().size() && idx != current_clip)
           {
             current_clip = idx;
-            player.bind(asset.animations()[current_clip], node_map, node_to_inst);
+            character.play_animation(current_clip);
             std::cout << "Switched to clip [" << current_clip << "] " << asset.animations()[current_clip].name << "\n";
           }
         }
@@ -156,7 +153,7 @@ int main(int argc, char* argv[])
       fps_cam.add_position(move_delta);
 
     if(!paused)
-      player.advance(dt, scene);
+      scene.update_animations(dt);
 
     if(inst.render_done() && inst.acquire_next_image())
     {

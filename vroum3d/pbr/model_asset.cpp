@@ -148,6 +148,30 @@ void ModelAsset::write_material_buffer(VkDescriptorSet ds, uint32_t binding) con
   update_descriptor_sets(m_instance->device(), WriteBuffers<>({ds, binding, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_buffer, m_material_offset, VK_WHOLE_SIZE}}));
 }
 
+int32_t ModelAsset::find_mesh(std::string_view name) const
+{
+  for(std::size_t i = 0; i < m_meshes.size(); ++i)
+    if(m_meshes[i].name == name)
+      return int32_t(i);
+  return -1;
+}
+
+int32_t ModelAsset::find_node(std::string_view name) const
+{
+  for(std::size_t i = 0; i < m_nodes.size(); ++i)
+    if(m_nodes[i].name == name)
+      return int32_t(i);
+  return -1;
+}
+
+int32_t ModelAsset::find_animation(std::string_view name) const
+{
+  for(std::size_t i = 0; i < m_animations.size(); ++i)
+    if(m_animations[i].name == name)
+      return int32_t(i);
+  return -1;
+}
+
 ModelAsset GltfLoader::release_to_model_asset()
 {
   ModelAsset asset;
@@ -196,6 +220,7 @@ ModelAsset GltfLoader::release_to_model_asset()
   for(const auto &mesh: m_meshes)
   {
     ModelAsset::MeshDesc md;
+    md.name = mesh.name;
     md.default_weights = mesh.default_weights;
     md.aabb = mesh.aabb;
     md.primitives.reserve(mesh.primitives.size());
@@ -228,6 +253,7 @@ ModelAsset GltfLoader::release_to_model_asset()
   for(auto &node: m_nodes)
   {
     ModelAsset::NodeDesc nd;
+    nd.name = std::move(node.name);
     nd.translation = node.translation;
     nd.rotation = node.rotation;
     nd.scale = node.scale;

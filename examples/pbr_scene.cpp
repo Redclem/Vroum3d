@@ -36,8 +36,7 @@ int main(int argc, char* argv[])
 
   PerspectiveCamera cam = !asset.cameras().empty()
                             ? asset.cameras()[0].to_camera(float(inst.w()) / float(inst.h()))
-                            : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f,
-                                                float(inst.w()) / float(inst.h()));
+                            : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(inst.w()) / float(inst.h()));
 
   CommandPool pool(inst, inst.graphic_queue_index(), VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT | VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
   CommandBufferVector cmd_bufs(inst, pool, DisplayInstance::c_frames_in_flight);
@@ -82,22 +81,17 @@ int main(int argc, char* argv[])
         break;
       }
     }
-    if(!run)
-      break;
+    if(!run) break;
 
     const bool* keys = SDL_GetKeyboardState(nullptr);
     float speed = 5.0f * dt;
     mat3 orient = cam.get_inv_matrix_orient_only();
     vec3 right = vec3(orient.data[0][0], orient.data[0][1], orient.data[0][2]);
     vec3 forward = vec3(-orient.data[2][0], -orient.data[2][1], -orient.data[2][2]);
-    if(keys[SDL_SCANCODE_W])
-      cam.add_position(forward * speed);
-    if(keys[SDL_SCANCODE_S])
-      cam.add_position(-forward * speed);
-    if(keys[SDL_SCANCODE_D])
-      cam.add_position(right * speed);
-    if(keys[SDL_SCANCODE_A])
-      cam.add_position(-right * speed);
+    if(keys[SDL_SCANCODE_W]) cam.add_position(forward * speed);
+    if(keys[SDL_SCANCODE_S]) cam.add_position(-forward * speed);
+    if(keys[SDL_SCANCODE_D]) cam.add_position(right * speed);
+    if(keys[SDL_SCANCODE_A]) cam.add_position(-right * speed);
 
     if(inst.render_done() && inst.acquire_next_image())
     {
