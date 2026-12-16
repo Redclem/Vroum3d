@@ -106,7 +106,10 @@ public:
   void attach_to(const SceneObject &parent);
   bool attach_to_bone(const SceneObject &parent, std::string_view bone_name);
   void detach();
-  std::int32_t find_bone_node(std::string_view bone_name) const;
+  std::int32_t find_node(std::string_view node_name) const;
+  std::int32_t find_bone_node(std::string_view bone_name) const { return find_node(bone_name); }
+  Math::mat4 node_world_matrix(std::string_view node_name) const;
+  Math::vec3 node_world_position(std::string_view node_name) const;
 
   bool play_animation(std::string_view clip_name, bool loop = true, float speed = 1.0f);
   bool play_animation(std::size_t clip_index, bool loop = true, float speed = 1.0f);
@@ -119,6 +122,13 @@ public:
 private:
   PbrScene* m_scene = nullptr;
   std::uint32_t m_id = 0xFFFFFFFFu;
+};
+
+struct InstantiateOptions
+{
+  bool recursive = true;
+  bool apply_parent_transforms = true;
+  bool include_skin_joints = true;
 };
 
 /**
@@ -142,6 +152,10 @@ public:
 
   uint32_t attach_mesh(uint32_t node_idx, const ModelAsset &asset, uint32_t mesh_index);
   SceneObject instantiate_model(const ModelAsset &asset, const Transform &t = {}, int32_t root_parent = -1);
+  SceneObject instantiate_node(const ModelAsset &asset, std::string_view node_name, const Transform &t = {}, const InstantiateOptions &opts = {},
+                               int32_t root_parent = -1);
+  SceneObject instantiate_node(const ModelAsset &asset, uint32_t node_index, const Transform &t = {}, const InstantiateOptions &opts = {},
+                               int32_t root_parent = -1);
   SceneObject instantiate_mesh(const ModelAsset &asset, std::string_view mesh_name, const Transform &t = {}, int32_t root_parent = -1);
   SceneObject instantiate_mesh(const ModelAsset &asset, uint32_t mesh_index, const Transform &t = {}, int32_t root_parent = -1);
   SceneObject attach_skinned_mesh(const SceneObject &skeleton_owner, const ModelAsset &part_asset, std::string_view mesh_name);
@@ -189,6 +203,8 @@ private:
     bool has_animation = false;
   };
 
+  SceneObject instantiate_nodes_subset(const ModelAsset &asset, const Transform &t, int32_t root_parent, const std::vector<bool> &include_node,
+                                       int32_t primary_node, bool apply_parent_transforms);
   void update_node_recursive(uint32_t node_idx, const Math::mat4 &parent_world, const Math::mat3 &parent_normal, bool parent_dirty);
 
   std::vector<SceneNode> m_nodes;

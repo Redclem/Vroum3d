@@ -1,4 +1,5 @@
 #include "../vroum3d/vroum3d.h"
+#include "pbr/scene.h"
 
 #include <SDL3/SDL.h>
 #include <chrono>
@@ -20,9 +21,12 @@ int main(int argc, char* argv[])
   ModelAsset asset = ModelAsset::load(inst, model_path);
 
   PbrScene scene;
-  SceneObject ground = scene.instantiate_mesh(asset, "Ground");
+  InstantiateOptions opts = {};
+  opts.apply_parent_transforms = true;
+  SceneObject ground = scene.instantiate_node(asset, "Ground", {}, opts);
+  SceneObject character = scene.instantiate_node(asset, "Character", {}, opts);
 
-  if(!ground)
+  if(!ground || !character)
   {
     std::cout << "Could not load mesh\n";
     return 1;
@@ -126,6 +130,8 @@ int main(int argc, char* argv[])
         {
           active_cam->add_yaw(ev.motion.xrel * 0.003f);
           active_cam->add_pitch(ev.motion.yrel * 0.003f);
+
+          character.set_euler(-active_cam->yaw(), 0.0f);
         }
         break;
       case SDL_EVENT_MOUSE_WHEEL:

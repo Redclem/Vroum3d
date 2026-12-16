@@ -94,10 +94,12 @@ int main(int, char*[])
 
     obj_b.attach_to(obj_a);
     obj_a.translate({0.0f, 1.0f, 0.0f});
-    scene.update_transforms();
     const vec3 wb = obj_b.world_position();
     check(approx(wb.x, 5.0f) && approx(wb.y, 3.0f) && approx(wb.z, 3.0f));
     check(!obj_b.attach_to_bone(obj_a, "RightHand"));
+    check(obj_a.find_node("RightHand") == -1);
+    check(!scene.instantiate_node(moved_asset, "Ground").valid());
+    check(!scene.instantiate_node(moved_asset, 0u).valid());
   }
 
   return 0;
