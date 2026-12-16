@@ -28,7 +28,9 @@ namespace Vroum3d::Core
 class Queue : public NonCopyable {
 public:
   Queue() = default;
+
   Queue(VkDevice dev, VkQueue handle, std::uint32_t family_index) { init(dev, handle, family_index); }
+
   ~Queue() { destroy(); }
 
   void init(VkDevice dev, VkQueue handle, std::uint32_t family_index);
@@ -297,7 +299,7 @@ public:
   ~DisplayInstance() { destroy(); }
 
   template<typename InstanceInfo>
-  DisplayInstance(Display &disp, InstanceInfo &&ii) : Instance(DelayedDeviceCreation(), ii)
+  DisplayInstance(Display &disp, InstanceInfo &&ii) : Instance(DelayedDeviceCreation(), ii), m_wind(disp.m_wind)
   {
     create_surf(disp.m_wind);
 
@@ -356,8 +358,7 @@ public:
   }
 
   void begin_rendering(VkCommandBuffer buffer, bool secondary_contents = false, VkClearColorValue clear_color_value = {{0.0f, 0.0f, 0.0f, 0.0f}},
-                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                       bool load_attachments = false);
+                       float depth_clear_value = 0.0f, VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE, bool load_attachments = false);
   void end_rendering(VkCommandBuffer cmd_buf, bool transition_to_present = true);
 
   void set_dynamic_viewport_scissor(VkCommandBuffer cmd_buf)
@@ -380,10 +381,9 @@ public:
     vk_check(vkWaitForFences(device(), c_frames_in_flight, fences.data(), VK_TRUE, UINT64_MAX));
   }
 
-	SDL_Window* window() const { return m_wind; }
+  SDL_Window* window() const { return m_wind; }
 
 private:
-
   SDL_Window* m_wind = nullptr;
 
   void get_present_queue();

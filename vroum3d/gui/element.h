@@ -134,6 +134,8 @@ public:
     Positionning vertical_position : 2 = Positionning::Fill;
 
     px_t margin = 0;
+    std::uint32_t col_span = 1;
+    std::uint32_t row_span = 1;
 
     PositionOptions() {}
   };
@@ -176,8 +178,27 @@ public:
   virtual void arrange() override;
   virtual void record_render_commands(RenderCommands &) override;
   virtual Element* hit_test(Point p) override;
+  virtual bool is_or_contains(const Element* target) const override;
 
   void compute_min_dimensions();
+
+  void set_col_weight(std::uint32_t col, float weight)
+  {
+    if(m_col_weights.size() <= col)
+      m_col_weights.resize(col + 1, 1.0f);
+    m_col_weights[col] = weight < 0.0f ? 0.0f : weight;
+  }
+
+  void set_row_weight(std::uint32_t row, float weight)
+  {
+    if(m_row_weights.size() <= row)
+      m_row_weights.resize(row + 1, 1.0f);
+    m_row_weights[row] = weight < 0.0f ? 0.0f : weight;
+  }
+
+  float col_weight(std::uint32_t col) const { return col < m_col_weights.size() ? m_col_weights[col] : 1.0f; }
+
+  float row_weight(std::uint32_t row) const { return row < m_row_weights.size() ? m_row_weights[row] : 1.0f; }
 
   grid_elements_t::iterator add_element(Element* elem, std::uint32_t col, std::uint32_t row, const PositionOptions &opts = PositionOptions{})
   {
@@ -198,8 +219,36 @@ private:
 
   grid_elements_t m_grid_elements;
   std::vector<px_t> m_min_col_width, m_min_row_height;
+  std::vector<float> m_col_weights, m_row_weights;
 
-  px_t m_min_width, m_min_height;
+  px_t m_min_width = 0.0f, m_min_height = 0.0f;
+};
+
+/** Non-rendering layout spacer with a configurable minimum size. */
+class Spacer : public Element {
+public:
+  Spacer(Base* base, Extent min_size = {0.0f, 0.0f}) : Element(base), m_min_size(min_size) {}
+
+  Spacer(Base* base, px_t min_w, px_t min_h) : Element(base), m_min_size{min_w, min_h} {}
+
+  virtual VkDeviceSize buffer_size() const override { return 0; }
+
+  virtual void upload_buffer(char*) override {}
+
+  virtual void record_render_commands(RenderCommands &) override {}
+
+  virtual Extent get_min_dimensions() override { return m_min_size; }
+
+  const Extent &min_size() const { return m_min_size; }
+
+  void set_min_size(Extent s)
+  {
+    m_min_size = s;
+    on_layout_change();
+  }
+
+private:
+  Extent m_min_size;
 };
 
 class FramedElement : public Frame {
@@ -213,6 +262,7 @@ public:
   virtual void arrange() override;
   virtual void record_render_commands(RenderCommands &rc) override;
   virtual Element* hit_test(Point p) override;
+  virtual bool is_or_contains(const Element* target) const override;
 
 private:
   Element* m_contained_element;
@@ -602,7 +652,6 @@ private:
   std::uint32_t m_max_glyphs = 0;
   std::size_t m_cursor_pos = 0;
   Math::vec2 m_text_orig{0.0f, 0.0f};
-  px_t m_text_h = 0.0f;
   px_t m_text_padding = 6.0f;
   TextAlign m_align = TextAlign::Left;
   Math::vec4 m_bg_color = {0.15f, 0.15f, 0.15f, 1.0f};
@@ -610,6 +659,116 @@ private:
   Math::vec4 m_cursor_color = {1.0f, 1.0f, 1.0f, 1.0f};
   std::function<void(const std::string &)> m_on_change;
   std::function<void(const std::string &)> m_on_submit;
+};
+
+/** Framed multiline dialogue / text area with plain background, word wrapping, and custom text alignment. */
+class DialogueBox : public Frame {
+public:
+  enum class HorizontalAlign : std::uint8_t
+  {
+    Left = 0,
+    Centered,
+    Right
+  };
+
+  enum class VerticalAlign : std::uint8_t
+  {
+    Top = 0,
+    Centered,
+    Bottom
+  };
+
+  template<typename T = const char*>
+  DialogueBox(Base* base, std::uint32_t max_glyphs = 512, T &&text = "", HorizontalAlign h_align = HorizontalAlign::Left,
+              VerticalAlign v_align = VerticalAlign::Top, px_t border = 2, px_t margin = 0) :
+    Frame(base, border, margin), m_text(std::forward<T>(text)), m_font(base ? base->default_font() : nullptr), m_max_glyphs(max_glyphs), m_h_align(h_align),
+    m_v_align(v_align)
+  {}
+
+  virtual VkDeviceSize buffer_size() const override { return Frame::c_buffer_size + sizeof(RectRenderData) + text_byte_size(m_max_glyphs); }
+
+  virtual void init() override;
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+
+  const std::string &text() const { return m_text; }
+
+  template<typename Text>
+  void set_text(Text &&t)
+  {
+    m_text = std::forward<Text>(t);
+    arrange();
+  }
+
+  HorizontalAlign horizontal_align() const { return m_h_align; }
+
+  void set_horizontal_align(HorizontalAlign align)
+  {
+    m_h_align = align;
+    arrange();
+  }
+
+  VerticalAlign vertical_align() const { return m_v_align; }
+
+  void set_vertical_align(VerticalAlign align)
+  {
+    m_v_align = align;
+    arrange();
+  }
+
+  bool word_wrap() const { return m_word_wrap; }
+
+  void set_word_wrap(bool wrap)
+  {
+    m_word_wrap = wrap;
+    arrange();
+  }
+
+  px_t padding() const { return m_padding; }
+
+  void set_padding(px_t p)
+  {
+    m_padding = p;
+    arrange();
+  }
+
+  float line_spacing() const { return m_line_spacing; }
+
+  void set_line_spacing(float s)
+  {
+    m_line_spacing = s;
+    arrange();
+  }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &text_color() const { return m_text_color; }
+
+  void set_text_color(const Math::vec4 &c) { m_text_color = c; }
+
+private:
+  struct LineLayout
+  {
+    std::string text;
+    Math::vec2 origin;
+  };
+
+  std::string m_text;
+  Base::font_ptr_t m_font = nullptr;
+  std::uint32_t m_n_glyphs = 0;
+  std::uint32_t m_max_glyphs = 0;
+  HorizontalAlign m_h_align = HorizontalAlign::Left;
+  VerticalAlign m_v_align = VerticalAlign::Top;
+  bool m_word_wrap = true;
+  px_t m_padding = 8.0f;
+  float m_line_spacing = 1.0f;
+  Math::vec4 m_bg_color = {0.12f, 0.12f, 0.12f, 1.0f};
+  Math::vec4 m_text_color = {1.0f, 1.0f, 1.0f, 1.0f};
+  std::vector<LineLayout> m_lines;
 };
 
 } // namespace Vroum3d::Gui

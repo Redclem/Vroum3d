@@ -35,6 +35,15 @@ bool Element::is_text_focused() const
   return m_base && m_base->text_focus_elem() == this;
 }
 
+void Element::set_visible(bool v)
+{
+  if(m_visible == v)
+    return;
+  m_visible = v;
+  if(!m_visible && m_base)
+    m_base->on_element_hidden(this);
+}
+
 void Frame::init()
 {
   Element::init();
@@ -135,27 +144,39 @@ Extent Grid::get_min_dimensions()
   if(!min_dimensions_computed())
     compute_min_dimensions();
 
-  m_min_width = std::accumulate(m_min_col_width.begin(), m_min_col_width.end(), 0.0f);
-  m_min_height = std::accumulate(m_min_row_height.begin(), m_min_row_height.end(), 0.0f);
-
   return {m_min_width, m_min_height};
 }
 
 void Grid::arrange()
 {
+  if(m_grid_elements.empty())
+    return;
+
   if(!min_dimensions_computed())
     compute_min_dimensions();
 
-  px_t exceed_w_per_col = (position().w - m_min_width) / float(m_min_col_width.size());
-  px_t exceed_h_per_row = (position().h - m_min_height) / float(m_min_row_height.size());
+  std::size_t n_cols = m_min_col_width.size();
+  std::size_t n_rows = m_min_row_height.size();
 
-  std::vector<px_t> col_x(m_min_col_width.size()), row_y(m_min_row_height.size());
+  float total_col_weight = 0.0f;
+  for(std::size_t c = 0; c < n_cols; ++c) total_col_weight += col_weight(std::uint32_t(c));
 
-  std::exclusive_scan(m_min_col_width.begin(), m_min_col_width.end(), col_x.begin(), position().x,
-                      [exceed_w_per_col](auto a, auto b) { return a + b + exceed_w_per_col; });
+  float total_row_weight = 0.0f;
+  for(std::size_t r = 0; r < n_rows; ++r) total_row_weight += row_weight(std::uint32_t(r));
 
-  std::exclusive_scan(m_min_row_height.begin(), m_min_row_height.end(), row_y.begin(), position().y,
-                      [exceed_h_per_row](auto a, auto b) { return a + b + exceed_h_per_row; });
+  px_t extra_w = std::max(0.0f, position().w - m_min_width);
+  px_t extra_h = std::max(0.0f, position().h - m_min_height);
+
+  std::vector<px_t> col_w(n_cols), row_h(n_rows);
+  for(std::size_t c = 0; c < n_cols; ++c)
+    col_w[c] = m_min_col_width[c] + (total_col_weight > 0.0f ? extra_w * (col_weight(std::uint32_t(c)) / total_col_weight) : 0.0f);
+
+  for(std::size_t r = 0; r < n_rows; ++r)
+    row_h[r] = m_min_row_height[r] + (total_row_weight > 0.0f ? extra_h * (row_weight(std::uint32_t(r)) / total_row_weight) : 0.0f);
+
+  std::vector<px_t> col_x(n_cols), row_y(n_rows);
+  std::exclusive_scan(col_w.begin(), col_w.end(), col_x.begin(), position().x);
+  std::exclusive_scan(row_h.begin(), row_h.end(), row_y.begin(), position().y);
 
   auto position_with_positionning = [&](PositionOptions::Positionning psing, float init_val, float init_width, float min, float &out_val, float &out_width) {
     switch(psing)
@@ -180,32 +201,57 @@ void Grid::arrange()
   for(auto &elem: m_grid_elements)
   {
     const PositionOptions &po = elem.pos_options;
+    std::uint32_t c_span = std::max<std::uint32_t>(1, po.col_span);
+    std::uint32_t r_span = std::max<std::uint32_t>(1, po.row_span);
+
+    px_t cell_w = 0.0f;
+    for(std::uint32_t c = elem.col; c < elem.col + c_span; ++c) cell_w += col_w[c];
+
+    px_t cell_h = 0.0f;
+    for(std::uint32_t r = elem.row; r < elem.row + r_span; ++r) cell_h += row_h[r];
 
     float x, y, w, h;
-    position_with_positionning(po.horizontal_position, col_x[elem.col] + elem.pos_options.margin,
-                               m_min_col_width[elem.col] + exceed_w_per_col - 2 * elem.pos_options.margin, elem.get_min_size().w, x, w);
-    position_with_positionning(po.vertical_position, row_y[elem.row] + elem.pos_options.margin,
-                               m_min_row_height[elem.row] + exceed_h_per_row - 2 * elem.pos_options.margin, elem.get_min_size().h, y, h);
+    position_with_positionning(po.horizontal_position, col_x[elem.col] + po.margin, cell_w - 2 * po.margin, elem.get_min_size().w, x, w);
+    position_with_positionning(po.vertical_position, row_y[elem.row] + po.margin, cell_h - 2 * po.margin, elem.get_min_size().h, y, h);
 
     elem.elem->set_position({x, y, w, h});
-
     elem.elem->arrange();
   }
 }
 
 void Grid::record_render_commands(RenderCommands &rc)
 {
-  for(auto &elem: m_grid_elements) elem.elem->record_render_commands(rc);
+  if(!visible())
+    return;
+  for(auto &elem: m_grid_elements)
+  {
+    if(elem.elem->visible())
+      elem.elem->record_render_commands(rc);
+  }
 }
 
 Element* Grid::hit_test(Point p)
 {
+  if(!visible())
+    return nullptr;
   for(auto it = m_grid_elements.rbegin(); it != m_grid_elements.rend(); ++it)
   {
     if(Element* hit = it->elem->hit_test(p))
       return hit;
   }
   return nullptr;
+}
+
+bool Grid::is_or_contains(const Element* target) const
+{
+  if(this == target)
+    return true;
+  for(const auto &elem: m_grid_elements)
+  {
+    if(elem.elem->is_or_contains(target))
+      return true;
+  }
+  return false;
 }
 
 void Grid::compute_min_dimensions()
@@ -216,18 +262,55 @@ void Grid::compute_min_dimensions()
   for(auto &elem: m_grid_elements)
   {
     auto [w, h] = elem.compute_min_size();
-
     w += 2 * elem.pos_options.margin;
     h += 2 * elem.pos_options.margin;
 
-    if(m_min_col_width.size() <= elem.col)
-      m_min_col_width.resize(elem.col + 1);
-    if(m_min_row_height.size() <= elem.row)
-      m_min_row_height.resize(elem.row + 1);
+    std::uint32_t c_span = std::max<std::uint32_t>(1, elem.pos_options.col_span);
+    std::uint32_t r_span = std::max<std::uint32_t>(1, elem.pos_options.row_span);
 
-    m_min_col_width[elem.col] = std::min(m_min_col_width[elem.col], w);
-    m_min_row_height[elem.row] = std::min(m_min_row_height[elem.row], h);
+    if(m_min_col_width.size() < elem.col + c_span)
+      m_min_col_width.resize(elem.col + c_span, 0.0f);
+    if(m_min_row_height.size() < elem.row + r_span)
+      m_min_row_height.resize(elem.row + r_span, 0.0f);
+
+    if(c_span == 1)
+      m_min_col_width[elem.col] = std::max(m_min_col_width[elem.col], w);
+    if(r_span == 1)
+      m_min_row_height[elem.row] = std::max(m_min_row_height[elem.row], h);
   }
+
+  for(const auto &elem: m_grid_elements)
+  {
+    std::uint32_t c_span = std::max<std::uint32_t>(1, elem.pos_options.col_span);
+    std::uint32_t r_span = std::max<std::uint32_t>(1, elem.pos_options.row_span);
+
+    if(c_span > 1)
+    {
+      px_t req_w = elem.min_size.w + 2 * elem.pos_options.margin;
+      px_t cur_w = 0.0f;
+      for(std::uint32_t c = elem.col; c < elem.col + c_span; ++c) cur_w += m_min_col_width[c];
+      if(cur_w < req_w)
+      {
+        px_t add = (req_w - cur_w) / float(c_span);
+        for(std::uint32_t c = elem.col; c < elem.col + c_span; ++c) m_min_col_width[c] += add;
+      }
+    }
+
+    if(r_span > 1)
+    {
+      px_t req_h = elem.min_size.h + 2 * elem.pos_options.margin;
+      px_t cur_h = 0.0f;
+      for(std::uint32_t r = elem.row; r < elem.row + r_span; ++r) cur_h += m_min_row_height[r];
+      if(cur_h < req_h)
+      {
+        px_t add = (req_h - cur_h) / float(r_span);
+        for(std::uint32_t r = elem.row; r < elem.row + r_span; ++r) m_min_row_height[r] += add;
+      }
+    }
+  }
+
+  m_min_width = std::accumulate(m_min_col_width.begin(), m_min_col_width.end(), 0.0f);
+  m_min_height = std::accumulate(m_min_row_height.begin(), m_min_row_height.end(), 0.0f);
 }
 
 void FramedElement::init()
@@ -247,8 +330,11 @@ Extent FramedElement::get_min_dimensions()
 
 void FramedElement::record_render_commands(RenderCommands &rc)
 {
+  if(!visible())
+    return;
   Frame::record_render_commands(rc);
-  m_contained_element->record_render_commands(rc);
+  if(m_contained_element && m_contained_element->visible())
+    m_contained_element->record_render_commands(rc);
 }
 
 void FramedElement::arrange()
@@ -260,7 +346,14 @@ void FramedElement::arrange()
 
 Element* FramedElement::hit_test(Point p)
 {
+  if(!visible())
+    return nullptr;
   return m_contained_element ? m_contained_element->hit_test(p) : nullptr;
+}
+
+bool FramedElement::is_or_contains(const Element* target) const
+{
+  return this == target || (m_contained_element && m_contained_element->is_or_contains(target));
 }
 
 void Button::init()
@@ -729,22 +822,26 @@ void TextEntry::arrange()
   if(!m_font)
     return;
 
+  px_t target_h = m_font->glyphs.font_height() + 2.0f * (border() + margin());
+  if(m_position.h > target_h)
+  {
+    m_position.y += (m_position.h - target_h) * 0.5f;
+    m_position.h = target_h;
+  }
+
   Rect inner = Rect(position()).shrink(margin() + border());
   Rect bbox = m_font->glyphs.compute_text_size(m_text);
-  m_text_h = bbox.h;
 
   float orig_x = (m_align == TextAlign::Centered) ? (inner.x + inner.w * 0.5f - bbox.w * 0.5f - bbox.x) : (inner.x + m_text_padding - bbox.x);
-  float orig_y = inner.y + inner.h * 0.5f - bbox.h * 0.5f - bbox.y;
+  float orig_y = inner.y + (inner.h - m_font->glyphs.font_height()) * 0.5f + m_font->glyphs.ascent;
   m_text_orig = {orig_x, orig_y};
 }
 
 Extent TextEntry::get_min_dimensions()
 {
   auto bord_marg = border() + margin();
-  px_t h = 24.0f;
-  if(m_font)
-    h = std::max(h, m_font->glyphs.compute_text_size("Mg").h + 2.0f * m_text_padding);
-  return {2.0f * bord_marg + 120.0f, 2.0f * bord_marg + h};
+  px_t font_h = m_font ? m_font->glyphs.font_height() : 24.0f;
+  return {2.0f * bord_marg + 120.0f, 2.0f * bord_marg + font_h};
 }
 
 void TextEntry::upload_buffer(char* buffer_data_ptr)
@@ -755,7 +852,7 @@ void TextEntry::upload_buffer(char* buffer_data_ptr)
   rect_write_buffer(base_ptr, Rect(position()).shrink(margin()));
 
   Rect inner = Rect(position()).shrink(margin() + border());
-  px_t cursor_h = std::min(inner.h - 4.0f, std::max(m_text_h, inner.h * 0.65f));
+  px_t cursor_h = std::min(inner.h, m_font ? m_font->glyphs.font_height() : inner.h);
   if(cursor_h < 0.0f)
     cursor_h = 0.0f;
   px_t cursor_x = m_text_orig.x + cursor_advance();
@@ -846,4 +943,181 @@ bool TextEntry::on_event(const Event &ev)
     }
   }
   return false;
+}
+
+void DialogueBox::init()
+{
+  Frame::init();
+  if(m_font == nullptr)
+    m_font = base()->default_font();
+}
+
+Extent DialogueBox::get_min_dimensions()
+{
+  auto bord_marg = border() + margin();
+  px_t line_h = m_font ? m_font->glyphs.line_height : 24.0f;
+  return {2.0f * (bord_marg + m_padding) + 160.0f, 2.0f * (bord_marg + m_padding) + line_h * 2.0f};
+}
+
+void DialogueBox::arrange()
+{
+  m_lines.clear();
+  if(!m_font || m_text.empty())
+    return;
+
+  Rect inner = Rect(position()).shrink(margin() + border());
+  px_t max_w = std::max(0.0f, inner.w - 2.0f * m_padding);
+
+  auto measure_width = [&](std::string_view sv) -> px_t {
+    float adv = 0.0f;
+    m_font->glyphs.iterate_unicode_points(sv, [&](char32_t cp) {
+      if(auto it = m_font->glyphs.find(cp); it != m_font->glyphs.end())
+        adv += it->second.adv;
+    });
+    return adv;
+  };
+
+  std::vector<std::string> raw_lines;
+  std::size_t start = 0;
+  while(start <= m_text.size())
+  {
+    std::size_t nl = m_text.find('\n', start);
+    if(nl == std::string::npos)
+    {
+      raw_lines.emplace_back(m_text.substr(start));
+      break;
+    }
+    raw_lines.emplace_back(m_text.substr(start, nl - start));
+    start = nl + 1;
+  }
+
+  std::vector<std::string> wrapped_lines;
+  for(const auto &para: raw_lines)
+  {
+    if(!m_word_wrap || max_w <= 0.0f || para.empty())
+    {
+      wrapped_lines.push_back(para);
+      continue;
+    }
+
+    std::string current;
+    std::size_t pos = 0;
+    while(pos < para.size())
+    {
+      while(pos < para.size() && para[pos] == ' ') ++pos;
+      if(pos >= para.size())
+        break;
+
+      std::size_t word_end = para.find(' ', pos);
+      if(word_end == std::string::npos)
+        word_end = para.size();
+
+      std::string_view word(para.data() + pos, word_end - pos);
+      std::string candidate = current.empty() ? std::string(word) : (current + " " + std::string(word));
+
+      if(current.empty() || measure_width(candidate) <= max_w)
+      {
+        current = std::move(candidate);
+      }
+      else
+      {
+        wrapped_lines.push_back(std::move(current));
+        current = std::string(word);
+      }
+      pos = word_end;
+    }
+    wrapped_lines.push_back(std::move(current));
+  }
+
+  px_t font_h = m_font->glyphs.font_height();
+  px_t line_h = m_font->glyphs.line_height * m_line_spacing;
+  px_t total_h = wrapped_lines.empty() ? 0.0f : (float(wrapped_lines.size() - 1) * line_h + font_h);
+
+  px_t start_y = inner.y + m_padding;
+  switch(m_v_align)
+  {
+  case VerticalAlign::Top: start_y = inner.y + m_padding; break;
+  case VerticalAlign::Centered: start_y = inner.y + (inner.h - total_h) * 0.5f; break;
+  case VerticalAlign::Bottom: start_y = inner.y + inner.h - m_padding - total_h; break;
+  }
+
+  m_lines.reserve(wrapped_lines.size());
+  for(std::size_t i = 0; i < wrapped_lines.size(); ++i)
+  {
+    const auto &line = wrapped_lines[i];
+    Rect bbox = m_font->glyphs.compute_text_size(line);
+
+    px_t orig_x = inner.x + m_padding - bbox.x;
+    switch(m_h_align)
+    {
+    case HorizontalAlign::Left: orig_x = inner.x + m_padding - bbox.x; break;
+    case HorizontalAlign::Centered: orig_x = inner.x + (inner.w - bbox.w) * 0.5f - bbox.x; break;
+    case HorizontalAlign::Right: orig_x = inner.x + inner.w - m_padding - bbox.w - bbox.x; break;
+    }
+
+    px_t orig_y = start_y + float(i) * line_h + m_font->glyphs.ascent;
+    m_lines.push_back({line, {orig_x, orig_y}});
+  }
+}
+
+void DialogueBox::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  rect_write_buffer(base_ptr, Rect(position()).shrink(margin()));
+
+  if(!m_font || m_lines.empty() || m_max_glyphs == 0)
+  {
+    m_n_glyphs = 0;
+    return;
+  }
+
+  auto* glyph_out_iter = reinterpret_cast<GlyphData*>(base_ptr + sizeof(RectRenderData));
+  std::uint32_t total_glyphs = 0;
+
+  for(const auto &line: m_lines)
+  {
+    float adv = 0.0f;
+    m_font->glyphs.iterate_unicode_points(line.text, [&](char32_t cp) {
+      if(total_glyphs >= m_max_glyphs)
+        return;
+      auto iter = m_font->glyphs.find(cp);
+      if(iter == m_font->glyphs.end())
+        return;
+
+      const auto &g = iter->second;
+      glyph_out_iter->pts[0] = {{adv + line.origin.x + g.offset.x, g.offset.y + line.origin.y}, g.start};
+      glyph_out_iter->pts[1] = {{adv + line.origin.x + g.offset.x + g.w, g.offset.y + line.origin.y}, {g.end.x, g.start.y}};
+      glyph_out_iter->pts[2] = {{adv + line.origin.x + g.offset.x, g.offset.y + g.h + line.origin.y}, {g.start.x, g.end.y}};
+      glyph_out_iter->pts[3] = {{adv + line.origin.x + g.offset.x + g.w, g.offset.y + g.h + line.origin.y}, g.end};
+
+      ++glyph_out_iter;
+      adv += g.adv;
+      ++total_glyphs;
+    });
+  }
+
+  auto* index_iter = reinterpret_cast<std::uint16_t*>(glyph_out_iter);
+  std::uint16_t idx = 0;
+  for(std::uint32_t g = 0; g < total_glyphs; ++g)
+  {
+    if(g)
+      *(index_iter++) = 0xFFFF;
+    *(index_iter++) = idx++;
+    *(index_iter++) = idx++;
+    *(index_iter++) = idx++;
+    *(index_iter++) = idx++;
+  }
+
+  m_n_glyphs = total_glyphs;
+}
+
+void DialogueBox::record_render_commands(RenderCommands &rc)
+{
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_bg_color);
+  Frame::record_render_commands(rc);
+  if(m_font)
+    text_render(rc, base_ofs + sizeof(RectRenderData), m_n_glyphs, m_font->set_index, m_text_color);
 }

@@ -113,5 +113,67 @@ int main(int, char*[])
   Event ev_ti{Event::TextInput{"xyz"}};
   check(ev_ti.is<Event::TextInput>() && ev_ti.as<Event::TextInput>()->text == "xyz");
 
+  // DialogueBox alignment, properties, and buffer size
+  DialogueBox dlg(nullptr, 256, "Line 1\nLine 2", DialogueBox::HorizontalAlign::Centered, DialogueBox::VerticalAlign::Bottom, 2, 4);
+  check(dlg.buffer_size() == Frame::c_buffer_size + sizeof(Element::RectRenderData) + Element::text_byte_size(256));
+  check(dlg.horizontal_align() == DialogueBox::HorizontalAlign::Centered);
+  check(dlg.vertical_align() == DialogueBox::VerticalAlign::Bottom);
+  check(dlg.text() == "Line 1\nLine 2");
+  dlg.set_horizontal_align(DialogueBox::HorizontalAlign::Right);
+  dlg.set_vertical_align(DialogueBox::VerticalAlign::Top);
+  dlg.set_word_wrap(false);
+  check(dlg.horizontal_align() == DialogueBox::HorizontalAlign::Right);
+  check(dlg.vertical_align() == DialogueBox::VerticalAlign::Top);
+  check(!dlg.word_wrap());
+
+  // Visibility, hit_test gating, and container is_or_contains
+  check(slider.visible());
+  slider.hide();
+  check(!slider.visible());
+  check(slider.hit_test({50.0f, 10.0f}) == nullptr);
+  slider.toggle();
+  check(slider.visible());
+  check(slider.hit_test({50.0f, 10.0f}) == &slider);
+
+  Grid grid(nullptr);
+  grid.add_element(&slider, 0, 0);
+  check(grid.is_or_contains(&grid));
+  check(grid.is_or_contains(&slider));
+  check(!grid.is_or_contains(&cb));
+  grid.hide();
+  check(grid.hit_test({50.0f, 10.0f}) == nullptr);
+
+  // Spacer, Grid weights, and col/row spanning
+  Spacer s_top(nullptr, 100.0f, 20.0f);
+  Spacer s_mid(nullptr);
+  Spacer s_bot(nullptr, 50.0f, 30.0f);
+  check(s_mid.buffer_size() == 0);
+  check(s_mid.get_min_dimensions().w == 0.0f && s_mid.get_min_dimensions().h == 0.0f);
+
+  Grid wg(nullptr);
+  wg.set_row_weight(0, 0.0f);
+  wg.set_row_weight(1, 1.0f);
+  wg.set_row_weight(2, 0.0f);
+  wg.set_col_weight(0, 1.0f);
+  wg.set_col_weight(1, 3.0f);
+
+  wg.add_element(&s_top, 0, 0);
+  wg.add_element(&s_mid, 1, 1);
+  Grid::PositionOptions span_opts;
+  span_opts.col_span = 2;
+  wg.add_element(&s_bot, 0, 2, span_opts);
+
+  wg.set_position({0.0f, 0.0f, 300.0f, 250.0f});
+  wg.arrange();
+
+  // Row 0 keeps min height 20, Row 2 keeps min height 30, Row 1 absorbs remaining 200
+  check(s_top.position().y == 0.0f && s_top.position().h == 20.0f);
+  check(s_mid.position().y == 20.0f && s_mid.position().h == 200.0f);
+  check(s_bot.position().y == 220.0f && s_bot.position().h == 30.0f);
+  // s_bot spans both columns -> full 300px width; col 0 (min 100, weight 1) + col 1 (min 0, weight 3) over 200 extra -> 150 + 150
+  check(s_bot.position().x == 0.0f && s_bot.position().w == 300.0f);
+  check(s_top.position().w == 150.0f);
+  check(s_mid.position().x == 150.0f && s_mid.position().w == 150.0f);
+
   return 0;
 }

@@ -37,6 +37,13 @@ public:
 
   struct GlyphAtlas : std::map<uint32_t, Glyph>
   {
+    float ascent = 24.0f;
+    float descent = 0.0f;
+    float line_gap = 0.0f;
+    float line_height = 24.0f;
+
+    float font_height() const { return ascent - descent; }
+
     Rect compute_text_size(std::string_view str) const;
     std::size_t glyph_count(std::string_view str) const;
 
@@ -52,7 +59,10 @@ public:
   atlas_glyphs_t create_imageless_atlas();
 
 private:
+  static constexpr float c_default_font_size = 24.0f;
   static constexpr std::size_t c_n_packed_chars = 0x80 - 0x20 + 0x100 - 0xc0;
+
+  void populate_vmetrics(atlas_glyphs_t &glyphs, float font_size) const;
 
   static constexpr std::array<stbtt_pack_range, 2> pack_ranges(float font_size, stbtt_packedchar* packed_chars)
   {

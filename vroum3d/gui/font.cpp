@@ -28,6 +28,17 @@ void Vroum3d::Gui::Font::open(const char* pth)
   stbtt_InitFont(&m_info, reinterpret_cast<unsigned char*>(m_buffer.get()), 0);
 }
 
+void Font::populate_vmetrics(Font::atlas_glyphs_t &glyphs, float font_size) const
+{
+  int asc = 0, desc = 0, gap = 0;
+  stbtt_GetFontVMetrics(&m_info, &asc, &desc, &gap);
+  float scale = stbtt_ScaleForPixelHeight(&m_info, font_size);
+  glyphs.ascent = float(asc) * scale;
+  glyphs.descent = float(desc) * scale;
+  glyphs.line_gap = float(gap) * scale;
+  glyphs.line_height = float(asc - desc + gap) * scale;
+}
+
 Bitmap<Font::font_px_t> Font::render_char_atlas(Font::atlas_glyphs_t &glyphs)
 {
   Bitmap<Font::font_px_t> res(1024, 1024);
@@ -38,7 +49,8 @@ Bitmap<Font::font_px_t> Font::render_char_atlas(Font::atlas_glyphs_t &glyphs)
 
   std::vector<stbtt_packedchar> packed_chars(c_n_packed_chars);
 
-  constexpr float font_size = 24;
+  constexpr float font_size = c_default_font_size;
+  populate_vmetrics(glyphs, font_size);
 
   auto pr = pack_ranges(font_size, packed_chars.data());
 
@@ -75,6 +87,7 @@ Bitmap<Font::font_px_t> Font::render_char_atlas(Font::atlas_glyphs_t &glyphs)
 Font::atlas_glyphs_t Font::create_imageless_atlas()
 {
   atlas_glyphs_t res;
+  populate_vmetrics(res, c_default_font_size);
 
   auto pr = pack_ranges(1.0f, nullptr);
 

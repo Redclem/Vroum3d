@@ -30,6 +30,7 @@ protected:
   Element* m_next_element;
   Element* m_parent_element = nullptr; // Parent element, i.e. the element managing this element's position
   Math::vec4 m_highlight_color = {0.0f, 0.0f, 0.0f, 0.0f};
+  bool m_visible = true;
 
 public:
   auto next_element() const { return m_next_element; }
@@ -259,9 +260,21 @@ public:
 
   virtual bool wants_text_input() const { return false; }
 
-  virtual Element* hit_test(Point p) { return (is_interactive() && m_position.contains(p)) ? this : nullptr; }
+  virtual Element* hit_test(Point p) { return (m_visible && is_interactive() && m_position.contains(p)) ? this : nullptr; }
+
+  virtual bool is_or_contains(const Element* target) const { return this == target; }
 
   virtual bool on_event(const Event &) { return false; }
+
+  bool visible() const { return m_visible; }
+
+  void set_visible(bool v);
+
+  void show() { set_visible(true); }
+
+  void hide() { set_visible(false); }
+
+  void toggle() { set_visible(!m_visible); }
 
   bool is_hovered() const;
   bool is_active() const;
@@ -302,7 +315,14 @@ private:
   using texture_container_t = std::map<std::string, Texture>;
   using font_container_t = std::map<std::string, FontAtlas>;
 
-  Element *m_root_elem = nullptr, *m_first_element = nullptr;
+  struct Layer
+  {
+    Element* root = nullptr;
+    bool blocks_input = false;
+  };
+
+  std::vector<Layer> m_layers;
+  Element *m_first_element = nullptr;
   Element *m_hovered_elem = nullptr, *m_active_elem = nullptr, *m_text_focus_elem = nullptr;
   VkDeviceSize m_highlight_buffer_ofs = 0;
 
@@ -329,7 +349,22 @@ private:
 public:
   ~Base() { destroy(); }
 
-  void set_root_elem(Element* elem) { m_root_elem = elem; }
+  void set_root_elem(Element* elem)
+  {
+    clear_layers();
+    if(elem)
+      m_layers.push_back({elem, false});
+  }
+
+  void add_layer(Element* elem, bool blocks_input = false)
+  {
+    if(elem)
+      m_layers.push_back({elem, blocks_input});
+  }
+
+  void remove_layer(Element* elem);
+
+  void clear_layers();
 
   void destroy();
 
@@ -345,10 +380,13 @@ public:
 
   void arrange()
   {
-    if(!m_root_elem)
-      return;
-    m_root_elem->set_position({0, 0, m_instance->w(), m_instance->h()});
-    m_root_elem->arrange();
+    for(auto &layer: m_layers)
+    {
+      if(!layer.root)
+        continue;
+      layer.root->set_position({0, 0, m_instance->w(), m_instance->h()});
+      layer.root->arrange();
+    }
   }
 
   void register_element(Element* elem)
@@ -401,6 +439,8 @@ public:
   void clear_text_focus() { set_text_focus(nullptr); }
 
   bool handle_event(const SDL_Event &ev);
+
+  void on_element_hidden(const Element* elem);
 
 private:
   void update_hovered_element(Point pos);

@@ -114,8 +114,11 @@ void Base::destroy()
 
 void Base::init()
 {
-  if(m_root_elem)
-    m_root_elem->init();
+  for(auto &layer: m_layers)
+  {
+    if(layer.root)
+      layer.root->init();
+  }
 
   /** Gather texture and buffer memory requirements */
 
@@ -208,23 +211,14 @@ void Base::init_command_buffers()
 
 void Base::build_render_buffer()
 {
-  m_render_commands.clear();
-
-  if(m_root_elem)
-  {
-    m_root_elem->record_render_commands(m_render_commands);
-  }
-
   VkDeviceSize buffer_ofs(m_buffer_size * instance()->next_frame());
   char* data_ptr = m_mapped_buffer_ptr + buffer_ofs;
 
   for(auto elem = m_first_element; elem; elem = elem->next_element()) { elem->upload_buffer(data_ptr); }
 
-  if(m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f)
-  {
+  bool has_highlight = (m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f);
+  if(has_highlight)
     Element::rect_write_buffer(data_ptr + m_highlight_buffer_ofs, m_hovered_elem->position());
-    Element::rect_render(m_render_commands, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
-  }
 
   auto cmd_buf = m_cmd_bufs[instance()->next_frame()];
 
@@ -248,77 +242,80 @@ void Base::build_render_buffer()
 
   pc.twice_inv_size = twice_inv_size;
 
-  if(m_render_commands.fills.size())
-  {
-    vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fill_pipe.pipeline());
-
-    pc.color = {0, 0, 0, 1};
-
-    vkCmdPushConstants(cmd_buf, m_fill_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-
-    vkCmdSetViewport(cmd_buf, 0, 1, &vp);
-    vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
-
-    for(auto &cmd: m_render_commands.fills)
+  auto draw_layer_commands = [&](const RenderCommands &rc) {
+    if(rc.fills.size())
     {
-      pc.color = cmd.color;
-      vkCmdPushConstants(cmd_buf, m_fill_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+      vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fill_pipe.pipeline());
+      vkCmdSetViewport(cmd_buf, 0, 1, &vp);
+      vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
 
-      cmd.buffer_ofs += buffer_ofs;
-      vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.buffer_ofs);
-      vkCmdDraw(cmd_buf, cmd.n_vertex, 1, 0, 0);
+      for(auto cmd: rc.fills)
+      {
+        pc.color = cmd.color;
+        vkCmdPushConstants(cmd_buf, m_fill_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+
+        cmd.buffer_ofs += buffer_ofs;
+        vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.buffer_ofs);
+        vkCmdDraw(cmd_buf, cmd.n_vertex, 1, 0, 0);
+      }
     }
-  }
 
-  if(m_render_commands.textures.size())
-  {
-    pc.color = {1, 1, 1, 1};
-
-    vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.pipeline());
-    vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
-
-    vkCmdSetViewport(cmd_buf, 0, 1, &vp);
-    vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
-
-    vkCmdPushConstants(cmd_buf, m_textured_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Pc), &pc);
-
-    for(auto &cmd: m_render_commands.textures)
+    if(rc.textures.size())
     {
-      pc.texture_index = cmd.texture_id;
-      vkCmdPushConstants(cmd_buf, m_text_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+      pc.color = {1, 1, 1, 1};
 
-      cmd.buffer_ofs += buffer_ofs;
-      vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.buffer_ofs);
-      vkCmdDraw(cmd_buf, cmd.n_vertex, 1, 0, 0);
+      vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.pipeline());
+      vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
+
+      vkCmdSetViewport(cmd_buf, 0, 1, &vp);
+      vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
+
+      for(auto cmd: rc.textures)
+      {
+        pc.texture_index = cmd.texture_id;
+        vkCmdPushConstants(cmd_buf, m_textured_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+
+        cmd.buffer_ofs += buffer_ofs;
+        vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.buffer_ofs);
+        vkCmdDraw(cmd_buf, cmd.n_vertex, 1, 0, 0);
+      }
     }
-  }
 
-  if(m_render_commands.texts.size())
-  {
-    pc.color = {0, 0, 0, 1};
-    pc.twice_inv_size = twice_inv_size;
-
-    vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.pipeline());
-    vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
-
-    vkCmdSetViewport(cmd_buf, 0, 1, &vp);
-    vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
-
-    vkCmdPushConstants(cmd_buf, m_text_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Pc), &pc);
-
-    for(auto &cmd: m_render_commands.texts)
+    if(rc.texts.size())
     {
-      cmd.vertex_buffer_ofs += buffer_ofs;
-      cmd.index_buffer_ofs += buffer_ofs;
-      pc.color = cmd.color;
-      pc.texture_index = cmd.texture_id;
-      vkCmdPushConstants(cmd_buf, m_text_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+      vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.pipeline());
+      vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
 
-      vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.vertex_buffer_ofs);
-      vkCmdBindIndexBuffer(cmd_buf, m_buffer, cmd.index_buffer_ofs, VK_INDEX_TYPE_UINT16);
+      vkCmdSetViewport(cmd_buf, 0, 1, &vp);
+      vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
 
-      vkCmdDrawIndexed(cmd_buf, cmd.n_index, 1, 0, 0, 0);
+      for(auto cmd: rc.texts)
+      {
+        cmd.vertex_buffer_ofs += buffer_ofs;
+        cmd.index_buffer_ofs += buffer_ofs;
+        pc.color = cmd.color;
+        pc.texture_index = cmd.texture_id;
+        vkCmdPushConstants(cmd_buf, m_text_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+
+        vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.vertex_buffer_ofs);
+        vkCmdBindIndexBuffer(cmd_buf, m_buffer, cmd.index_buffer_ofs, VK_INDEX_TYPE_UINT16);
+
+        vkCmdDrawIndexed(cmd_buf, cmd.n_index, 1, 0, 0, 0);
+      }
     }
+  };
+
+  for(auto &layer: m_layers)
+  {
+    if(!layer.root || !layer.root->visible())
+      continue;
+
+    m_render_commands.clear();
+    layer.root->record_render_commands(m_render_commands);
+    if(has_highlight && layer.root->is_or_contains(m_hovered_elem))
+      Element::rect_render(m_render_commands, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
+
+    draw_layer_commands(m_render_commands);
   }
 
   instance()->end_rendering(cmd_buf);
@@ -336,9 +333,52 @@ void Base::render()
   instance()->submit_render_present(m_cmd_bufs[instance()->next_frame()]);
 }
 
+void Base::remove_layer(Element* elem)
+{
+  if(!elem)
+    return;
+  on_element_hidden(elem);
+  std::erase_if(m_layers, [elem](const Layer &l) { return l.root == elem; });
+}
+
+void Base::clear_layers()
+{
+  for(const auto &l: m_layers)
+  {
+    if(l.root)
+      on_element_hidden(l.root);
+  }
+  m_layers.clear();
+}
+
+void Base::on_element_hidden(const Element* elem)
+{
+  if(!elem)
+    return;
+
+  if(m_hovered_elem && elem->is_or_contains(m_hovered_elem))
+  {
+    m_hovered_elem->on_event(Event{Event::LoseFocus{}});
+    m_hovered_elem = nullptr;
+  }
+  if(m_active_elem && elem->is_or_contains(m_active_elem))
+    m_active_elem = nullptr;
+  if(m_text_focus_elem && elem->is_or_contains(m_text_focus_elem))
+    clear_text_focus();
+}
+
 void Base::update_hovered_element(Point pos)
 {
-  Element* hit = m_root_elem ? m_root_elem->hit_test(pos) : nullptr;
+  Element* hit = nullptr;
+  for(auto it = m_layers.rbegin(); it != m_layers.rend(); ++it)
+  {
+    if(!it->root || !it->root->visible())
+      continue;
+    hit = it->root->hit_test(pos);
+    if(hit || it->blocks_input)
+      break;
+  }
+
   if(hit == m_hovered_elem)
     return;
 

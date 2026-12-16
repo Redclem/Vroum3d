@@ -1,16 +1,18 @@
-# Current Task: Phase 3 — glTF Animations, Skinning, and Morph Targets
+# Current Task: `Spacer` Element, `Grid` Weights, and Col/Row Spanning
 
 ## Goal & Scope
-Implement glTF skinning, unlimited sparse morph targets, and keyframe animations across `GltfLoader`, `ModelAsset`, `GeometryProcessor`, `PbrScene`, `AnimationPlayer`, and `PbrRenderer` (via a compute pre-deformation pass `shaders/skin_morph.comp`).
+1. Add `Spacer` element (`element.h`, `element.cpp`) with configurable minimum `Extent` (default `{0.0f, 0.0f}`), `buffer_size() == 0`, no-op `upload_buffer` / `record_render_commands`.
+2. Add `col_span = 1` and `row_span = 1` to `Grid::PositionOptions` (`element.h`).
+3. Add `set_col_weight`, `set_row_weight`, `col_weight`, `row_weight` (default `1.0f`) to `Grid`.
+4. Update `Grid::compute_min_dimensions()` (fix `std::min` -> `std::max`, handle `col_span`/`row_span`, compute `m_min_width`/`m_min_height`) and `Grid::arrange()` (weighted extra-space distribution and spanned cell bounds).
+5. Update `examples/gui_layers.cpp` (e.g., use `Spacer` + weights + `col_span` for clean HUD/dialogue layout) and add unit tests in `tests/gui_elements.cpp`.
 
 ## Plan / Checklist
-- [x] Add `SkinVertex` & `MorphDelta` (`geometry_types.hpp`) and `SkinDesc`, `AnimationSampler`, `AnimationChannel`, `AnimationClip`, `AnimationPlayer` (`animation.h`, `animation.cpp`)
-- [x] Parse `JOINTS_0`, `WEIGHTS_0`, `primitive.targets`, `mesh.weights`, `node.skin`, `node.weights`, `model.skins`, and `model.animations` (`gltf.h`, `gltf.cpp`, `model_asset.h`, `model_asset.cpp`)
-- [x] Remap skinning & morph attributes across `GeometryProcessor` welding/optimization and emit leaf-only bypass-cull `GpuCluster`s for dynamic primitives (`geometry_processor.h`, `geometry_processor.cpp`)
-- [x] Link `PbrScene::instantiate_model()` skin nodes & default morph weights, and add `compute_skin_matrices()` (`scene.h`, `scene.cpp`)
-- [x] Implement `shaders/skin_morph.comp` + `PbrRenderer::prepare_dynamic_instances()` + `pbr.vert` / `shadow.vert` / `shadow_uv.vert` / `cluster_cull.comp` integration
-- [x] Add `tests/pbr_animation.cpp`, build (`cmake --build build -j`), and run headless `ctest`
+- [x] Add `Spacer`, `Grid` weights, and `col_span`/`row_span` in `element.h`
+- [x] Implement `Spacer` and updated `Grid::compute_min_dimensions()` / `Grid::arrange()` in `element.cpp`
+- [x] Update `examples/gui_layers.cpp` and `tests/gui_elements.cpp`
+- [x] Build with `cmake --build build -j` and run `ctest --test-dir build -R gui_elements --output-on-failure`
 
 ## Verification Status
-- `cmake --build build -j`: succeeded with 0 errors and 0 warnings (including `shader_skin_morph.comp`, `vroum3d`, examples, and tests).
-- `ctest --test-dir build -R "^(allocator_log|allocator|allocator_nooverlap|allocator_fsb|bag_simple|buffer|vecs|mats|large_buffers|submit_semaphore|gui_elements|geometry_processor|pbr_scene|pbr_animation)$" --output-on-failure`: **14/14 passed** (`Display`-opening tests `pipeline`, `descriptor_sets`, `compute_pipeline` and `ktx-software` tests excluded in headless environment).
+- `cmake --build build -j` succeeded with 0 warnings.
+- `ctest --test-dir build -R gui_elements --output-on-failure`: passed (1/1).
