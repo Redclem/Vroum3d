@@ -87,10 +87,13 @@ int main(int, char*[])
 
     SceneObject invalid_obj;
     check(!invalid_obj.valid());
+    check(!scene.instantiate_node(moved_asset, "missing").valid());
+    check(!scene.instantiate_node(moved_asset, 0).valid());
 
     SceneObject obj_a = scene.instantiate_model(moved_asset, Transform{{1.0f, 2.0f, 3.0f}});
     SceneObject obj_b = scene.instantiate_model(moved_asset, Transform{{4.0f, 0.0f, 0.0f}});
     check(obj_a.valid() && obj_b.valid());
+    check(obj_a.id() != obj_b.id() && obj_a.root_node() != obj_b.root_node());
 
     obj_b.attach_to(obj_a);
     obj_a.translate({0.0f, 1.0f, 0.0f});

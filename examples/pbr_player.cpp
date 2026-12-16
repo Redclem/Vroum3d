@@ -23,8 +23,21 @@ int main(int argc, char* argv[])
   PbrScene scene;
   InstantiateOptions opts = {};
   opts.apply_parent_transforms = true;
+  opts.recursive = true;
   SceneObject ground = scene.instantiate_node(asset, "Ground", {}, opts);
   SceneObject character = scene.instantiate_node(asset, "Character", {}, opts);
+  SceneObject armature = scene.instantiate_node(asset, "Armature", {}, opts);
+
+  armature.attach_to(character);
+
+  int arm_node_id = armature.find_node("Arm.R");
+  if(arm_node_id == -1)
+  {
+    std::cout << "Arm not found\n";
+    return 1;
+  }
+
+  const auto &arm_node = scene.node(arm_node_id);
 
   if(!ground || !character)
   {
@@ -62,8 +75,7 @@ int main(int argc, char* argv[])
   const bool aabb_valid = aabb.min.x <= aabb.max.x;
   vec3 model_center = aabb_valid ? (aabb.min + aabb.max) * 0.5f : vec3(0.0f, 1.0f, 0.0f);
   float model_radius = aabb_valid ? std::max(1.0f, (aabb.max - aabb.min).norm() * 0.75f) : 4.0f;
-  ThirdPersonCamera orbit_cam(model_center, model_radius, vec3(0.35f, 0.25f, 0.0f), 0.0f, -0.2f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f,
-                              float(inst.w()) / float(inst.h()));
+  ThirdPersonCamera orbit_cam(model_center, model_radius, {}, 0.0f, -0.2f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(inst.w()) / float(inst.h()));
   bool use_orbit = true;
   PerspectiveCamera* active_cam = &orbit_cam;
 
@@ -74,6 +86,8 @@ int main(int argc, char* argv[])
   bool run = true;
   bool paused = false;
   bool mouse_look = false;
+
+  vec3 char_pos(0);
 
   while(run)
   {
@@ -131,40 +145,41 @@ int main(int argc, char* argv[])
           active_cam->add_yaw(ev.motion.xrel * 0.003f);
           active_cam->add_pitch(ev.motion.yrel * 0.003f);
 
-          character.set_euler(-active_cam->yaw(), 0.0f);
+          character.set_euler(M_PI - active_cam->yaw(), 0.0f);
         }
         break;
       case SDL_EVENT_MOUSE_WHEEL:
-        if(use_orbit)
-          orbit_cam.add_distance(-ev.wheel.y * 0.35f);
+        if(use_orbit) orbit_cam.add_distance(-ev.wheel.y * 0.35f);
         break;
       }
     }
-    if(!run)
-      break;
+    if(!run) break;
 
     const bool* keys = SDL_GetKeyboardState(nullptr);
     float speed = 5.0f * dt;
     mat3 orient = active_cam->get_inv_matrix_orient_only();
-    vec3 right = vec3(orient.data[0][0], orient.data[0][1], orient.data[0][2]);
-    vec3 forward = vec3(-orient.data[2][0], -orient.data[2][1], -orient.data[2][2]);
+    vec3 right = vec3(orient.data[0][0], 0, orient.data[0][2]);
+    vec3 forward = vec3(-orient.data[2][0], 0, -orient.data[2][2]);
+
+    if(auto rn = right.norm(); rn != 0.0) right /= rn;
+    if(auto fn = forward.norm(); fn != 0.0) forward /= fn;
+
     vec3 move_delta(0.0f);
-    if(keys[SDL_SCANCODE_W])
-      move_delta += forward * speed;
-    if(keys[SDL_SCANCODE_S])
-      move_delta -= forward * speed;
-    if(keys[SDL_SCANCODE_D])
-      move_delta += right * speed;
-    if(keys[SDL_SCANCODE_A])
-      move_delta -= right * speed;
+    if(keys[SDL_SCANCODE_W]) move_delta += forward * speed;
+    if(keys[SDL_SCANCODE_S]) move_delta -= forward * speed;
+    if(keys[SDL_SCANCODE_D]) move_delta += right * speed;
+    if(keys[SDL_SCANCODE_A]) move_delta -= right * speed;
 
     if(use_orbit)
-      orbit_cam.add_target(move_delta);
+    {
+      char_pos += move_delta;
+      character.set_position(char_pos);
+      orbit_cam.set_target(vec3(arm_node.world_matrix * vec4(0, 0, 0, 1)));
+    }
     else
       fps_cam.add_position(move_delta);
 
-    if(!paused)
-      scene.update_animations(dt);
+    if(!paused) scene.update_animations(dt);
 
     if(inst.render_done() && inst.acquire_next_image())
     {

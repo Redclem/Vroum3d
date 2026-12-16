@@ -204,7 +204,7 @@ private:
   };
 
   SceneObject instantiate_nodes_subset(const ModelAsset &asset, const Transform &t, int32_t root_parent, const std::vector<bool> &include_node,
-                                       int32_t primary_node, bool apply_parent_transforms);
+                                       bool apply_parent_transforms);
   void update_node_recursive(uint32_t node_idx, const Math::mat4 &parent_world, const Math::mat3 &parent_normal, bool parent_dirty);
 
   std::vector<SceneNode> m_nodes;

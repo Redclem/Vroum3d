@@ -2,6 +2,9 @@
 #define VROUM3D_H_INCLUDED
 
 #include "bag.hpp"
+#include "collision/bvh.h"
+#include "collision/collision_world.h"
+#include "collision/shapes.h"
 #include "compute/pipeline.h"
 #include "core/display.hpp"
 #include "core/instance.h"

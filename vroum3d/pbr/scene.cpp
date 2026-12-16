@@ -184,7 +184,7 @@ uint32_t PbrScene::attach_mesh(uint32_t node_idx, const ModelAsset &asset, uint3
 }
 
 SceneObject PbrScene::instantiate_nodes_subset(const ModelAsset &asset, const Transform &t, int32_t root_parent, const std::vector<bool> &include_node,
-                                               int32_t primary_node, bool apply_parent_transforms)
+                                               bool apply_parent_transforms)
 {
   const auto &src_nodes = asset.nodes();
   ObjectRecord rec;
@@ -221,7 +221,7 @@ SceneObject PbrScene::instantiate_nodes_subset(const ModelAsset &asset, const Tr
 
     // If this node's glTF parent was not instantiated and apply_parent_transforms is requested,
     // bake all unincluded ancestor transforms into this node's local matrix.
-    if(!parent_included && apply_parent_transforms && src_parent >= 0 && (primary_node < 0 || int32_t(i) == primary_node))
+    if(!parent_included && apply_parent_transforms && src_parent >= 0)
     {
       mat4 anc_mat = mat4::identity();
       mat3 anc_nmat = mat3::identity();
@@ -281,7 +281,7 @@ SceneObject PbrScene::instantiate_nodes_subset(const ModelAsset &asset, const Tr
 SceneObject PbrScene::instantiate_model(const ModelAsset &asset, const Transform &t, int32_t root_parent)
 {
   std::vector<bool> include_node(asset.nodes().size(), true);
-  return instantiate_nodes_subset(asset, t, root_parent, include_node, -1, false);
+  return instantiate_nodes_subset(asset, t, root_parent, include_node, false);
 }
 
 SceneObject PbrScene::instantiate_node(const ModelAsset &asset, std::string_view node_name, const Transform &t, const InstantiateOptions &opts,
@@ -343,7 +343,7 @@ SceneObject PbrScene::instantiate_node(const ModelAsset &asset, uint32_t node_in
     }
   }
 
-  return instantiate_nodes_subset(asset, t, root_parent, include_node, int32_t(node_index), opts.apply_parent_transforms);
+  return instantiate_nodes_subset(asset, t, root_parent, include_node, opts.apply_parent_transforms);
 }
 
 SceneObject PbrScene::instantiate_mesh(const ModelAsset &asset, std::string_view mesh_name, const Transform &t, int32_t root_parent)

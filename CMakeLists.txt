@@ -128,6 +128,10 @@ add_library(vroum3d STATIC
   vroum3d/raytracing/pipeline.cpp
   vroum3d/raytracing/acceleration_structure.cpp
 
+  vroum3d/collision/bvh.cpp
+  vroum3d/collision/collision_world.cpp
+  vroum3d/collision/shapes.cpp
+
   vroum3d/debug.cpp
 )
 
