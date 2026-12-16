@@ -1,6 +1,7 @@
 #ifndef VROUM3D_MATH_CAMERA_HPP_INCLUDED
 #define VROUM3D_MATH_CAMERA_HPP_INCLUDED
 
+#include "geometry.h"
 #include "mat.hpp"
 #include "vec.hpp"
 
@@ -162,6 +163,29 @@ public:
   {
     set_aspect(aspect);
     return screen_to_world_matrix();
+  }
+
+  /** Outgoing world-space ray from eye_position() through viewport center (0, 0) in [-1, 1]^2. */
+  Ray center_ray() const
+  {
+    vec3 dir = get_inv_matrix_orient_only() * vec3(0.0f, 0.0f, -1.0f);
+    const float len = dir.norm();
+    if(len > 1e-8f)
+      dir /= len;
+    return {eye_position(), dir};
+  }
+
+  /** Outgoing world-space ray for an arbitrary Vulkan NDC coordinate in [-1, 1]^2 (Y-down). */
+  Ray view_ray(const vec2 &ndc = {0.0f, 0.0f}) const
+  {
+    const float tx = std::tan(m_fov_x * 0.5f);
+    const float ty = std::tan(fov_y() * 0.5f);
+    vec3 local_dir(ndc.x * tx, -ndc.y * ty, -1.0f);
+    vec3 dir = get_inv_matrix_orient_only() * local_dir;
+    const float len = dir.norm();
+    if(len > 1e-8f)
+      dir /= len;
+    return {eye_position(), dir};
   }
 
 private:

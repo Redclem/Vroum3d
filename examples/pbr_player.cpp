@@ -1,5 +1,5 @@
 #include "../vroum3d/vroum3d.h"
-#include "pbr/scene.h"
+#include "collision/collision_world.h"
 
 #include <SDL3/SDL.h>
 #include <chrono>
@@ -9,6 +9,8 @@
 using namespace Vroum3d::Core;
 using namespace Vroum3d::Math;
 using namespace Vroum3d::Pbr;
+using namespace Vroum3d::Collision;
+using namespace Vroum3d::Gui;
 
 int main(int argc, char* argv[])
 {
@@ -26,6 +28,10 @@ int main(int argc, char* argv[])
   opts.recursive = true;
   SceneObject ground = scene.instantiate_node(asset, "Ground", {}, opts);
   SceneObject character = scene.instantiate_node(asset, "Character", {}, opts);
+
+  CollisionWorld col_world;
+  col_world.add(ground.asset()->aabb());
+
   SceneObject armature = scene.instantiate_node(asset, "Armature", {}, opts);
 
   armature.attach_to(character);

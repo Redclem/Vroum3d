@@ -75,6 +75,17 @@ int main(int, char*[])
     world.translate(npc, {5.0f, 0.0f, 0.0f});
     RayHit hit_after_move = world.raycast(look, 50.0f, layer_interact);
     check(!hit_after_move.hit);
+
+    // Camera center_ray() integration (FPS + ThirdPersonCamera)
+    PerspectiveCamera fps_cam({0.0f, 1.0f, 0.0f}, 0.0f, 0.0f);
+    RayHit cam_hit = world.raycast(fps_cam.center_ray(), 50.0f, layer_solid);
+    check(cam_hit.hit && cam_hit.collider_id == wall && approx(cam_hit.distance, 5.0f));
+
+    ThirdPersonCamera tp_cam({0.0f, 1.0f, -2.0f}, 2.0f, {0.0f, 0.0f, 0.0f}, 0.0f, 0.0f);
+    Ray tp_ray = tp_cam.center_ray();
+    check(approx(tp_ray.origin.z, 0.0f) && approx(tp_ray.direction.z, -1.0f));
+    RayHit tp_hit = world.raycast(tp_ray, 50.0f, layer_solid);
+    check(tp_hit.hit && tp_hit.collider_id == wall && approx(tp_hit.distance, 5.0f));
   }
 
   // 4. move_and_slide: falling onto floor + sliding along angled wall

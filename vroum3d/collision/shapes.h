@@ -12,13 +12,7 @@ namespace Vroum3d::Collision
 
 inline constexpr std::uint32_t c_invalid_collider = 0xFFFFFFFFu;
 
-struct Ray
-{
-  Math::vec3 origin{0.0f, 0.0f, 0.0f};
-  Math::vec3 direction{0.0f, 0.0f, -1.0f};
-
-  Math::vec3 at(float t) const { return origin + direction * t; }
-};
+using Ray = Math::Ray;
 
 using Shape = std::variant<Math::AABB>;
 

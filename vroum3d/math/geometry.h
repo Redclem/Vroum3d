@@ -97,6 +97,18 @@ struct PackedVector
   PackedVector(const auto &in) : data(packA2B10G10R10_SNORM(in)) {}
 };
 
+template<typename Scalar = float>
+struct generic_Ray
+{
+  using vec3 = generic_vec3<Scalar>;
+
+  vec3 origin{Scalar(0), Scalar(0), Scalar(0)};
+  vec3 direction{Scalar(0), Scalar(0), Scalar(-1)};
+
+  vec3 at(Scalar t) const { return origin + direction * t; }
+};
+
+using Ray = generic_Ray<>;
 
 } // namespace Vroum3d::Math
 
