@@ -42,6 +42,7 @@ void Element::set_visible(bool v)
   m_visible = v;
   if(!m_visible && m_base)
     m_base->on_element_hidden(this);
+  on_layout_change();
 }
 
 void Frame::init()
@@ -116,6 +117,9 @@ void Label::upload_buffer(char* buffer_data_ptr)
 
 void Label::arrange()
 {
+  if(!m_font)
+    return;
+
   Rect bbox = m_font->glyphs.compute_text_size(m_text);
 
   m_text_orig = {position().x + position().w / 2 - bbox.w / 2, position().y + position().h / 2 - bbox.h / 2};
@@ -130,6 +134,8 @@ void Label::record_render_commands(RenderCommands &rc)
 
 Extent Label::get_min_dimensions()
 {
+  if(!m_font)
+    return {0.0f, 0.0f};
   return m_font->glyphs.compute_text_size(m_text).extent();
 }
 
@@ -168,11 +174,9 @@ void Grid::arrange()
   px_t extra_h = std::max(0.0f, position().h - m_min_height);
 
   std::vector<px_t> col_w(n_cols), row_h(n_rows);
-  for(std::size_t c = 0; c < n_cols; ++c)
-    col_w[c] = m_min_col_width[c] + (total_col_weight > 0.0f ? extra_w * (col_weight(std::uint32_t(c)) / total_col_weight) : 0.0f);
+  for(std::size_t c = 0; c < n_cols; ++c) col_w[c] = m_min_col_width[c] + (total_col_weight > 0.0f ? extra_w * (col_weight(std::uint32_t(c)) / total_col_weight) : 0.0f);
 
-  for(std::size_t r = 0; r < n_rows; ++r)
-    row_h[r] = m_min_row_height[r] + (total_row_weight > 0.0f ? extra_h * (row_weight(std::uint32_t(r)) / total_row_weight) : 0.0f);
+  for(std::size_t r = 0; r < n_rows; ++r) row_h[r] = m_min_row_height[r] + (total_row_weight > 0.0f ? extra_h * (row_weight(std::uint32_t(r)) / total_row_weight) : 0.0f);
 
   std::vector<px_t> col_x(n_cols), row_y(n_rows);
   std::exclusive_scan(col_w.begin(), col_w.end(), col_x.begin(), position().x);
@@ -321,7 +325,11 @@ void Grid::compute_min_dimensions()
 void FramedElement::init()
 {
   Frame::init();
-  m_contained_element->init();
+  if(m_contained_element)
+  {
+    m_contained_element->set_parent_element(this);
+    m_contained_element->init();
+  }
 }
 
 Extent FramedElement::get_min_dimensions()
@@ -950,21 +958,21 @@ bool TextEntry::on_event(const Event &ev)
   return false;
 }
 
-void DialogueBox::init()
+void TextArea::init()
 {
   Frame::init();
   if(m_font == nullptr)
     m_font = base()->default_font();
 }
 
-Extent DialogueBox::get_min_dimensions()
+Extent TextArea::get_min_dimensions()
 {
   auto bord_marg = border() + margin();
   px_t line_h = m_font ? m_font->glyphs.line_height : 24.0f;
   return {2.0f * (bord_marg + m_padding) + 160.0f, 2.0f * (bord_marg + m_padding) + line_h * 2.0f};
 }
 
-void DialogueBox::arrange()
+void TextArea::arrange()
 {
   m_lines.clear();
   if(!m_font || m_text.empty())
@@ -1065,7 +1073,7 @@ void DialogueBox::arrange()
   }
 }
 
-void DialogueBox::upload_buffer(char* buffer_data_ptr)
+void TextArea::upload_buffer(char* buffer_data_ptr)
 {
   Frame::upload_buffer(buffer_data_ptr);
 
@@ -1118,7 +1126,7 @@ void DialogueBox::upload_buffer(char* buffer_data_ptr)
   m_n_glyphs = total_glyphs;
 }
 
-void DialogueBox::record_render_commands(RenderCommands &rc)
+void TextArea::record_render_commands(RenderCommands &rc)
 {
   VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
   rect_render(rc, base_ofs, m_bg_color);

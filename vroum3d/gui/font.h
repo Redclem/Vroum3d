@@ -76,6 +76,9 @@ private:
 template<typename Fun>
 void Font::GlyphAtlas::iterate_unicode_points(std::string_view str, Fun &&f)
 {
+  if(str.length() == 0)
+    return;
+
   using cvrt_t = std::codecvt<char32_t, char, std::mbstate_t>;
 
   struct Converter : cvrt_t

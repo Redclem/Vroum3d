@@ -58,8 +58,8 @@ int main(int, char*[])
     constexpr std::uint32_t layer_solid = 1u << 0;
     constexpr std::uint32_t layer_interact = 1u << 1;
 
-    ColliderId wall = world.add(make_box({-2.0f, 0.0f, -6.0f}, {2.0f, 4.0f, -5.0f}), layer_solid, 0xFFFFFFFFu, 101);
-    ColliderId npc = world.add(make_box({-0.5f, 0.0f, -3.0f}, {0.5f, 2.0f, -2.0f}), layer_solid | layer_interact, 0xFFFFFFFFu, 202);
+    ColliderId wall = world.add(make_box({-2.0f, 0.0f, -6.0f}, {2.0f, 4.0f, -5.0f}), layer_solid, 101);
+    ColliderId npc = world.add(make_box({-0.5f, 0.0f, -3.0f}, {0.5f, 2.0f, -2.0f}), layer_solid | layer_interact, 202);
     check(wall != c_invalid_collider && npc != c_invalid_collider);
 
     Ray look{{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}};

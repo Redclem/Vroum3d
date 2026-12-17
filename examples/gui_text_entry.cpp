@@ -19,8 +19,8 @@ int main(int, char*[])
   TextEntry entry_left(&b, 128, "Type here (left)", TextEntry::TextAlign::Left, 2, 4);
   TextEntry entry_center(&b, 128, "Centered", TextEntry::TextAlign::Centered, 2, 4);
 
-  DialogueBox dialogue(&b, 1024, "Dialogue log:\nType in the entries above and click Send or press Enter.",
-                       DialogueBox::HorizontalAlign::Left, DialogueBox::VerticalAlign::Top, 2, 4);
+  TextArea dialogue(&b, 1024, "Dialogue log:\nType in the entries above and click Send or press Enter.", TextArea::HorizontalAlign::Left, TextArea::VerticalAlign::Top, 2,
+                    4);
 
   Button send_btn(&b, "Send to stdout", 2, 4, {0.25f, 0.55f, 0.85f, 1.0f});
   send_btn.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});

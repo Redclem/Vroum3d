@@ -26,9 +26,17 @@ public:
 
   auto margin() const { return m_margin; }
 
-  void set_border(px_t b) { m_border = b; }
+  void set_border(px_t b)
+  {
+    m_border = b;
+    on_layout_change();
+  }
 
-  void set_margin(px_t m) { m_margin = m; }
+  void set_margin(px_t m)
+  {
+    m_margin = m;
+    on_layout_change();
+  }
 
   const Math::vec4 &color() const { return m_color; }
 
@@ -117,6 +125,12 @@ public:
   virtual void arrange() override;
 
   virtual Extent get_min_dimensions() override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Element::on_layout_change();
+  }
 };
 
 class Grid : public Element {
@@ -190,6 +204,7 @@ public:
       m_min_col_width.clear();
     }
     m_col_weights[col] = weight < 0.0f ? 0.0f : weight;
+    on_layout_change();
   }
 
   void set_row_weight(std::uint32_t row, float weight)
@@ -200,6 +215,7 @@ public:
       m_min_row_height.clear();
     }
     m_row_weights[row] = weight < 0.0f ? 0.0f : weight;
+    on_layout_change();
   }
 
   float col_weight(std::uint32_t col) const { return col < m_col_weights.size() ? m_col_weights[col] : 1.0f; }
@@ -210,6 +226,7 @@ public:
   {
     m_grid_elements.push_back(GridElement(elem, col, row, opts));
     elem->set_parent_element(this);
+    on_layout_change();
     return std::prev(m_grid_elements.end());
   }
 
@@ -223,8 +240,7 @@ public:
 private:
   bool min_dimensions_computed() const
   {
-    return m_grid_elements.empty() ||
-           (!m_min_col_width.empty() && m_min_col_width.size() >= m_col_weights.size() && m_min_row_height.size() >= m_row_weights.size());
+    return m_grid_elements.empty() || (!m_min_col_width.empty() && m_min_col_width.size() >= m_col_weights.size() && m_min_row_height.size() >= m_row_weights.size());
   }
 
   grid_elements_t m_grid_elements;
@@ -265,7 +281,10 @@ class FramedElement : public Frame {
 public:
   template<typename... FArgs>
   FramedElement(Base* b, Element* contained_elem, FArgs... frame_args) : Frame::Frame(b, std::forward<FArgs>(frame_args)...), m_contained_element(contained_elem)
-  {}
+  {
+    if(m_contained_element)
+      m_contained_element->set_parent_element(this);
+  }
 
   virtual void init() override;
   virtual Extent get_min_dimensions() override;
@@ -273,6 +292,12 @@ public:
   virtual void record_render_commands(RenderCommands &rc) override;
   virtual Element* hit_test(Point p) override;
   virtual bool is_or_contains(const Element* target) const override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
 
 private:
   Element* m_contained_element;
@@ -454,7 +479,11 @@ public:
 
   Orientation orientation() const { return m_orientation; }
 
-  void set_orientation(Orientation o) { m_orientation = o; }
+  void set_orientation(Orientation o)
+  {
+    m_orientation = o;
+    on_layout_change();
+  }
 
   px_t thumb_size() const { return m_thumb_size; }
 
@@ -608,6 +637,12 @@ public:
 
   virtual bool on_event(const Event &ev) override;
 
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
+
   const std::string &text() const { return m_text; }
 
   template<typename Text>
@@ -615,7 +650,7 @@ public:
   {
     m_text = std::forward<Text>(t);
     m_cursor_pos = m_text.size();
-    arrange();
+    on_layout_change();
   }
 
   TextAlign text_align() const { return m_align; }
@@ -623,7 +658,7 @@ public:
   void set_text_align(TextAlign align)
   {
     m_align = align;
-    arrange();
+    on_layout_change();
   }
 
   px_t text_padding() const { return m_text_padding; }
@@ -631,7 +666,7 @@ public:
   void set_text_padding(px_t p)
   {
     m_text_padding = p;
-    arrange();
+    on_layout_change();
   }
 
   const Math::vec4 &bg_color() const { return m_bg_color; }
@@ -672,7 +707,7 @@ private:
 };
 
 /** Framed multiline dialogue / text area with plain background, word wrapping, and custom text alignment. */
-class DialogueBox : public Frame {
+class TextArea : public Frame {
 public:
   enum class HorizontalAlign : std::uint8_t
   {
@@ -689,8 +724,8 @@ public:
   };
 
   template<typename T = const char*>
-  DialogueBox(Base* base, std::uint32_t max_glyphs = 512, T &&text = "", HorizontalAlign h_align = HorizontalAlign::Left,
-              VerticalAlign v_align = VerticalAlign::Top, px_t border = 2, px_t margin = 0) :
+  TextArea(Base* base, std::uint32_t max_glyphs = 512, T &&text = "", HorizontalAlign h_align = HorizontalAlign::Left, VerticalAlign v_align = VerticalAlign::Top,
+           px_t border = 2, px_t margin = 0) :
     Frame(base, border, margin), m_text(std::forward<T>(text)), m_font(base ? base->default_font() : nullptr), m_max_glyphs(max_glyphs), m_h_align(h_align),
     m_v_align(v_align)
   {}
@@ -703,13 +738,19 @@ public:
   virtual void arrange() override;
   virtual void record_render_commands(RenderCommands &rc) override;
 
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
+
   const std::string &text() const { return m_text; }
 
   template<typename Text>
   void set_text(Text &&t)
   {
     m_text = std::forward<Text>(t);
-    arrange();
+    on_layout_change();
   }
 
   HorizontalAlign horizontal_align() const { return m_h_align; }
@@ -717,7 +758,7 @@ public:
   void set_horizontal_align(HorizontalAlign align)
   {
     m_h_align = align;
-    arrange();
+    on_layout_change();
   }
 
   VerticalAlign vertical_align() const { return m_v_align; }
@@ -725,7 +766,7 @@ public:
   void set_vertical_align(VerticalAlign align)
   {
     m_v_align = align;
-    arrange();
+    on_layout_change();
   }
 
   bool word_wrap() const { return m_word_wrap; }
@@ -733,7 +774,7 @@ public:
   void set_word_wrap(bool wrap)
   {
     m_word_wrap = wrap;
-    arrange();
+    on_layout_change();
   }
 
   px_t padding() const { return m_padding; }
@@ -741,7 +782,7 @@ public:
   void set_padding(px_t p)
   {
     m_padding = p;
-    arrange();
+    on_layout_change();
   }
 
   float line_spacing() const { return m_line_spacing; }
@@ -749,7 +790,7 @@ public:
   void set_line_spacing(float s)
   {
     m_line_spacing = s;
-    arrange();
+    on_layout_change();
   }
 
   const Math::vec4 &bg_color() const { return m_bg_color; }

@@ -28,19 +28,17 @@ struct MoveResult
  */
 class CollisionWorld {
 public:
-  ColliderId add(const Shape &shape, std::uint32_t layer = 1, std::uint32_t mask = 0xFFFFFFFFu, std::uint64_t user_data = 0);
+  ColliderId add(const Shape &shape, std::uint32_t layer = 1, std::uint64_t user_data = 0);
   void remove(ColliderId id);
   bool valid(ColliderId id) const;
 
   void set_shape(ColliderId id, const Shape &shape);
   void translate(ColliderId id, const Math::vec3 &delta);
   void set_layer(ColliderId id, std::uint32_t layer);
-  void set_mask(ColliderId id, std::uint32_t mask);
   void set_user_data(ColliderId id, std::uint64_t user_data);
 
   const Shape &shape(ColliderId id) const { return m_entries[id].shape; }
   std::uint32_t layer(ColliderId id) const { return m_entries[id].layer; }
-  std::uint32_t mask(ColliderId id) const { return m_entries[id].mask; }
   std::uint64_t user_data(ColliderId id) const { return m_entries[id].user_data; }
 
   RayHit raycast(const Ray &ray, float max_dist = 1000.0f, std::uint32_t mask = 0xFFFFFFFFu, ColliderId ignore = c_invalid_collider) const;
@@ -58,7 +56,6 @@ private:
     Shape shape;
     std::uint32_t bvh_node = DynamicBvh::c_null_node;
     std::uint32_t layer = 1;
-    std::uint32_t mask = 0xFFFFFFFFu;
     std::uint64_t user_data = 0;
     bool active = false;
   };

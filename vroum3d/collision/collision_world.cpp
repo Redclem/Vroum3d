@@ -6,7 +6,7 @@
 using namespace Vroum3d::Math;
 using namespace Vroum3d::Collision;
 
-ColliderId CollisionWorld::add(const Shape &shape, std::uint32_t layer, std::uint32_t mask, std::uint64_t user_data)
+ColliderId CollisionWorld::add(const Shape &shape, std::uint32_t layer, std::uint64_t user_data)
 {
   ColliderId id = c_invalid_collider;
   if(!m_free_ids.empty())
@@ -23,7 +23,6 @@ ColliderId CollisionWorld::add(const Shape &shape, std::uint32_t layer, std::uin
   Entry &e = m_entries[id];
   e.shape = shape;
   e.layer = layer;
-  e.mask = mask;
   e.user_data = user_data;
   e.active = true;
   e.bvh_node = m_bvh.insert(bounding_aabb(shape), id);
@@ -41,7 +40,10 @@ void CollisionWorld::remove(ColliderId id)
   m_free_ids.push_back(id);
 }
 
-bool CollisionWorld::valid(ColliderId id) const { return id < m_entries.size() && m_entries[id].active; }
+bool CollisionWorld::valid(ColliderId id) const
+{
+  return id < m_entries.size() && m_entries[id].active;
+}
 
 void CollisionWorld::set_shape(ColliderId id, const Shape &shape)
 {
@@ -63,12 +65,6 @@ void CollisionWorld::set_layer(ColliderId id, std::uint32_t layer)
 {
   if(valid(id))
     m_entries[id].layer = layer;
-}
-
-void CollisionWorld::set_mask(ColliderId id, std::uint32_t mask)
-{
-  if(valid(id))
-    m_entries[id].mask = mask;
 }
 
 void CollisionWorld::set_user_data(ColliderId id, std::uint64_t user_data)

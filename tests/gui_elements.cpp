@@ -1,12 +1,11 @@
-#include <debug.h>
-#include <vroum3d.h>
-#include <gui/base.h>
-#include <gui/common.h>
-#include <gui/element.h>
-
 #include <SDL3/SDL_keycode.h>
 #include <SDL3/SDL_mouse.h>
 #include <array>
+#include <debug.h>
+#include <gui/base.h>
+#include <gui/common.h>
+#include <gui/element.h>
+#include <vroum3d.h>
 
 using namespace Vroum3d;
 using namespace Vroum3d::Gui;
@@ -114,16 +113,16 @@ int main(int, char*[])
   check(ev_ti.is<Event::TextInput>() && ev_ti.as<Event::TextInput>()->text == "xyz");
 
   // DialogueBox alignment, properties, and buffer size
-  DialogueBox dlg(nullptr, 256, "Line 1\nLine 2", DialogueBox::HorizontalAlign::Centered, DialogueBox::VerticalAlign::Bottom, 2, 4);
+  TextArea dlg(nullptr, 256, "Line 1\nLine 2", TextArea::HorizontalAlign::Centered, TextArea::VerticalAlign::Bottom, 2, 4);
   check(dlg.buffer_size() == Frame::c_buffer_size + sizeof(Element::RectRenderData) + Element::text_byte_size(256));
-  check(dlg.horizontal_align() == DialogueBox::HorizontalAlign::Centered);
-  check(dlg.vertical_align() == DialogueBox::VerticalAlign::Bottom);
+  check(dlg.horizontal_align() == TextArea::HorizontalAlign::Centered);
+  check(dlg.vertical_align() == TextArea::VerticalAlign::Bottom);
   check(dlg.text() == "Line 1\nLine 2");
-  dlg.set_horizontal_align(DialogueBox::HorizontalAlign::Right);
-  dlg.set_vertical_align(DialogueBox::VerticalAlign::Top);
+  dlg.set_horizontal_align(TextArea::HorizontalAlign::Right);
+  dlg.set_vertical_align(TextArea::VerticalAlign::Top);
   dlg.set_word_wrap(false);
-  check(dlg.horizontal_align() == DialogueBox::HorizontalAlign::Right);
-  check(dlg.vertical_align() == DialogueBox::VerticalAlign::Top);
+  check(dlg.horizontal_align() == TextArea::HorizontalAlign::Right);
+  check(dlg.vertical_align() == TextArea::VerticalAlign::Top);
   check(!dlg.word_wrap());
 
   // Visibility, hit_test gating, and container is_or_contains
@@ -187,6 +186,33 @@ int main(int, char*[])
   empty_weighted.arrange();
   check(s_corner.position().x == 0.0f && s_corner.position().w == 40.0f);
   check(s_corner.position().y == 100.0f && s_corner.position().h == 20.0f);
+
+  // Automatic layout propagation through FramedElement -> Grid
+  Spacer inner_sp(nullptr, 20.0f, 10.0f);
+  Spacer sibling_sp(nullptr, 20.0f, 10.0f);
+  FramedElement framed(nullptr, &inner_sp, 2.0f, 0.0f);
+  check(inner_sp.parent_element() == &framed);
+
+  Grid prop_grid(nullptr);
+  prop_grid.set_col_weight(0, 0.0f);
+  prop_grid.set_col_weight(1, 1.0f);
+  prop_grid.add_element(&framed, 0, 0);
+  prop_grid.add_element(&sibling_sp, 1, 0);
+  prop_grid.set_position({0.0f, 0.0f, 200.0f, 50.0f});
+  prop_grid.arrange();
+  check(framed.position().w == 24.0f && sibling_sp.position().x == 24.0f);
+
+  // Updating inner_sp min size or framed border propagates through on_layout_change()
+  inner_sp.set_min_size({60.0f, 10.0f});
+  check(framed.position().w == 64.0f && sibling_sp.position().x == 64.0f);
+
+  framed.set_border(5.0f);
+  check(framed.position().w == 70.0f && sibling_sp.position().x == 70.0f);
+
+  // Changing Grid weight dynamically re-arranges
+  prop_grid.set_col_weight(0, 1.0f);
+  prop_grid.set_col_weight(1, 1.0f);
+  check(framed.position().w > 70.0f);
 
   return 0;
 }

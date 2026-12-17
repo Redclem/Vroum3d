@@ -21,8 +21,8 @@ int main(int, char*[])
   hp_bar.set_fill_color({0.85f, 0.2f, 0.2f, 1.0f});
   hp_bar.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
 
-  DialogueBox dialogue(&b, 512, "Merchant: Welcome, traveler!\nPress Toggle Dialogue to hide or show this box.",
-                       DialogueBox::HorizontalAlign::Left, DialogueBox::VerticalAlign::Top, 2, 4);
+  TextArea dialogue(&b, 512, "Merchant: Welcome, traveler!\nPress Toggle Dialogue to hide or show this box.", TextArea::HorizontalAlign::Left,
+                    TextArea::VerticalAlign::Top, 2, 4);
   dialogue.hide();
 
   Button toggle_dlg_btn(&b, "Toggle Dialogue", 2, 4, {0.25f, 0.55f, 0.85f, 1.0f});
