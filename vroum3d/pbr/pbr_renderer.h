@@ -64,10 +64,10 @@ public:
   const CullConfig &cull_config() const { return m_cull_config; }
 
   void render(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, const Math::mat4 &view_proj, const Math::vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h,
-              uint32_t debug_mode = 0);
+              uint32_t debug_mode = 0, bool end_render_pass = true);
 
   void render(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, const Math::PerspectiveCamera &cam, uint32_t viewport_w, uint32_t viewport_h,
-              uint32_t debug_mode = 0);
+              uint32_t debug_mode = 0, bool end_render_pass = true);
 
 private:
   struct CullUniform
@@ -223,7 +223,7 @@ private:
   void prepare_dynamic_instances(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, uint32_t frame_idx);
   void render_internal(Core::CommandBufferRef<> cmd_buf, PbrScene &scene, const Math::mat4 &view_proj, const Math::mat4 &view,
                        const Math::vec4 &proj_params, float znear, const Math::vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h, uint32_t debug_mode,
-                       bool allow_hiz);
+                       bool allow_hiz, bool end_render_pass);
   Math::AABB compute_scene_aabb(const PbrScene &scene) const;
 
   Core::DisplayInstance* m_instance;

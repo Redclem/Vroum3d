@@ -432,6 +432,14 @@ uint32_t SceneObject::root_node() const { return m_scene->m_objects[m_id].root_n
 
 const ModelAsset* SceneObject::asset() const { return m_scene->m_objects[m_id].asset; }
 
+const std::vector<uint32_t> &SceneObject::mesh_instances() const
+{
+  static const std::vector<uint32_t> s_empty;
+  if(!valid())
+    return s_empty;
+  return m_scene->m_objects[m_id].instances;
+}
+
 void SceneObject::set_position(const vec3 &pos) { m_scene->set_node_translation(root_node(), pos); }
 
 void SceneObject::translate(const vec3 &delta)

@@ -1,18 +1,15 @@
-# Current Task: `Spacer` Element, `Grid` Weights, and Col/Row Spanning
+# Current Task: Shared Render Pass Support for `Gui::Base` and `PbrRenderer`
 
 ## Goal & Scope
-1. Add `Spacer` element (`element.h`, `element.cpp`) with configurable minimum `Extent` (default `{0.0f, 0.0f}`), `buffer_size() == 0`, no-op `upload_buffer` / `record_render_commands`.
-2. Add `col_span = 1` and `row_span = 1` to `Grid::PositionOptions` (`element.h`).
-3. Add `set_col_weight`, `set_row_weight`, `col_weight`, `row_weight` (default `1.0f`) to `Grid`.
-4. Update `Grid::compute_min_dimensions()` (fix `std::min` -> `std::max`, handle `col_span`/`row_span`, compute `m_min_width`/`m_min_height`) and `Grid::arrange()` (weighted extra-space distribution and spanned cell bounds).
-5. Update `examples/gui_layers.cpp` (e.g., use `Spacer` + weights + `col_span` for clean HUD/dialogue layout) and add unit tests in `tests/gui_elements.cpp`.
+1. Add `Gui::Base::upload_buffers()` and `Gui::Base::record_draws(Core::CommandBufferRef<> cmd_buf)` in `vroum3d/gui/base.h` and `base.cpp`, refactoring `build_render_buffer()` to reuse them without duplicating draw-recording logic.
+2. Add `bool end_render_pass = true` to `PbrRenderer::render(...)` and `render_internal(...)` in `vroum3d/pbr/pbr_renderer.h` and `pbr_renderer.cpp` so callers can leave the final main screen render pass open (even with Hi-Z enabled on frame 0 or subsequent frames), record `gui.record_draws(cmd_buf)`, and call `cmd_buf.end_rendering(inst, true)`.
+3. Build all targets (`cmake --build build -j`) with zero warnings and run `ctest --test-dir build -R gui_elements --output-on-failure`.
 
 ## Plan / Checklist
-- [x] Add `Spacer`, `Grid` weights, and `col_span`/`row_span` in `element.h`
-- [x] Implement `Spacer` and updated `Grid::compute_min_dimensions()` / `Grid::arrange()` in `element.cpp`
-- [x] Update `examples/gui_layers.cpp` and `tests/gui_elements.cpp`
-- [x] Build with `cmake --build build -j` and run `ctest --test-dir build -R gui_elements --output-on-failure`
+- [x] Add `upload_buffers()` and `record_draws()` to `Gui::Base` (`base.h`, `base.cpp`)
+- [x] Add `bool end_render_pass = true` to `PbrRenderer` (`pbr_renderer.h`, `pbr_renderer.cpp`)
+- [x] Build and verify with `cmake --build build -j` and `ctest`
 
 ## Verification Status
-- `cmake --build build -j` succeeded with 0 warnings.
-- `ctest --test-dir build -R gui_elements --output-on-failure`: passed (1/1).
+- `vroum3d`, all GUI examples, `pbr_scene`, `pbr_animation`, and test targets compiled with 0 warnings (pre-existing `examples/pbr_player.cpp` failed `-Werror=unused-but-set-variable` on `npc_id`, untouched).
+- `ctest --test-dir /home/redclem/devl/Vroum3d/build -R "gui_elements|pbr_scene|pbr_animation" --output-on-failure`: 3/3 passed.

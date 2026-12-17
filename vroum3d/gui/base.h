@@ -428,6 +428,12 @@ public:
 
   void render();
 
+  /** Upload element and highlight buffers for the current frame (CPU-only, call after acquire_next_image). */
+  void upload_buffers();
+
+  /** Record GUI draw commands into an already-active render pass. */
+  void record_draws(Core::CommandBufferRef<> cmd_buf);
+
   Element* hovered_elem() const { return m_hovered_elem; }
 
   Element* active_elem() const { return m_active_elem; }

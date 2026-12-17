@@ -33,6 +33,14 @@ struct generic_AABB
       min, {min.x, min.y, max.z}, {max.x, min.y, max.z}, {min.x, max.y, max.z}, max, {max.x, max.y, min.z}, {max.x, min.y, min.z}, {min.x, max.y, min.z},
     };
   }
+
+  /** Offset current AABB by given amount */
+  generic_AABB &offset(vec3 ofs)
+  {
+    min += ofs;
+    max += ofs;
+    return *this;
+  }
 };
 
 using AABB = generic_AABB<>;
@@ -75,14 +83,10 @@ struct PackedVector
   }
 
   inline static vec4 unpackA2B10G10R10_SNORM_vec4(uint32_t data)
-  {
-    return vec4(unpackSnorm10(data & 0x3ff), unpackSnorm10((data >> 10) & 0x3ff), unpackSnorm10((data >> 20) & 0x3ff), (data >> 30) == 3 ? -1.0f : 1.0f);
-  }
+  { return vec4(unpackSnorm10(data & 0x3ff), unpackSnorm10((data >> 10) & 0x3ff), unpackSnorm10((data >> 20) & 0x3ff), (data >> 30) == 3 ? -1.0f : 1.0f); }
 
   inline static vec3 unpackA2B10G10R10_SNORM_vec3(uint32_t data)
-  {
-    return vec3(unpackSnorm10(data & 0x3ff), unpackSnorm10((data >> 10) & 0x3ff), unpackSnorm10((data >> 20) & 0x3ff));
-  }
+  { return vec3(unpackSnorm10(data & 0x3ff), unpackSnorm10((data >> 10) & 0x3ff), unpackSnorm10((data >> 20) & 0x3ff)); }
 
   auto to_vec3() const { return unpackA2B10G10R10_SNORM_vec3(data); }
 

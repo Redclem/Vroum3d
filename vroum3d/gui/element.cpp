@@ -309,6 +309,11 @@ void Grid::compute_min_dimensions()
     }
   }
 
+  if(m_min_col_width.size() < m_col_weights.size())
+    m_min_col_width.resize(m_col_weights.size(), 0.0f);
+  if(m_min_row_height.size() < m_row_weights.size())
+    m_min_row_height.resize(m_row_weights.size(), 0.0f);
+
   m_min_width = std::accumulate(m_min_col_width.begin(), m_min_col_width.end(), 0.0f);
   m_min_height = std::accumulate(m_min_row_height.begin(), m_min_row_height.end(), 0.0f);
 }

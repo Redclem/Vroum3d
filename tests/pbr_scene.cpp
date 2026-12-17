@@ -87,6 +87,7 @@ int main(int, char*[])
 
     SceneObject invalid_obj;
     check(!invalid_obj.valid());
+    check(invalid_obj.mesh_instances().empty());
     check(!scene.instantiate_node(moved_asset, "missing").valid());
     check(!scene.instantiate_node(moved_asset, 0).valid());
 

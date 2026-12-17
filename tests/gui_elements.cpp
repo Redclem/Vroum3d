@@ -175,5 +175,18 @@ int main(int, char*[])
   check(s_top.position().w == 150.0f);
   check(s_mid.position().x == 150.0f && s_mid.position().w == 150.0f);
 
+  // Empty trailing/intermediate weighted rows and columns impact layout without elements
+  Spacer s_corner(nullptr, 40.0f, 20.0f);
+  Grid empty_weighted(nullptr);
+  empty_weighted.set_col_weight(0, 0.0f);
+  empty_weighted.set_col_weight(2, 1.0f); // col 1 (default 1.0) and col 2 (1.0) have no elements
+  empty_weighted.set_row_weight(0, 1.0f);
+  empty_weighted.set_row_weight(1, 0.0f); // element is in row 1, pushed to bottom by empty row 0
+  empty_weighted.add_element(&s_corner, 0, 1);
+  empty_weighted.set_position({0.0f, 0.0f, 240.0f, 120.0f});
+  empty_weighted.arrange();
+  check(s_corner.position().x == 0.0f && s_corner.position().w == 40.0f);
+  check(s_corner.position().y == 100.0f && s_corner.position().h == 20.0f);
+
   return 0;
 }

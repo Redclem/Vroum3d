@@ -842,23 +842,26 @@ void PbrRenderer::prepare_dynamic_instances(CommandBufferRef<> cmd_buf, PbrScene
 }
 
 void PbrRenderer::render(CommandBufferRef<> cmd_buf, PbrScene &scene, const mat4 &view_proj, const vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h,
-                         uint32_t debug_mode)
+                         uint32_t debug_mode, bool end_render_pass)
 {
-  render_internal(cmd_buf, scene, view_proj, mat4::identity(), vec4(1.0f, 1.0f, 0.0f, 0.0f), 0.1f, cam_pos, viewport_w, viewport_h, debug_mode, false);
+  render_internal(cmd_buf, scene, view_proj, mat4::identity(), vec4(1.0f, 1.0f, 0.0f, 0.0f), 0.1f, cam_pos, viewport_w, viewport_h, debug_mode, false,
+                  end_render_pass);
 }
 
 void PbrRenderer::render(CommandBufferRef<> cmd_buf, PbrScene &scene, const PerspectiveCamera &cam, uint32_t viewport_w, uint32_t viewport_h,
-                         uint32_t debug_mode)
+                         uint32_t debug_mode, bool end_render_pass)
 {
   m_cull_config.fov_y_rad = cam.fov_y();
   mat4 view = cam.get_matrix();
   mat4 proj = cam.proj_matrix();
   vec4 proj_params(proj.at(0, 0), proj.at(1, 1), proj.at(2, 2), proj.at(2, 3));
-  render_internal(cmd_buf, scene, proj * view, view, proj_params, cam.znear(), cam.position(), viewport_w, viewport_h, debug_mode, m_cull_config.hiz_cull);
+  render_internal(cmd_buf, scene, proj * view, view, proj_params, cam.znear(), cam.position(), viewport_w, viewport_h, debug_mode, m_cull_config.hiz_cull,
+                  end_render_pass);
 }
 
 void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, const mat4 &view_proj, const mat4 &view, const vec4 &proj_params,
-                                  float znear, const vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h, uint32_t debug_mode, bool allow_hiz)
+                                  float znear, const vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h, uint32_t debug_mode, bool allow_hiz,
+                                  bool end_render_pass)
 {
   if(!m_initialized)
     return;
@@ -1027,10 +1030,18 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
   cmd_buf.begin_rendering(*m_instance, false, {{0.0f, 0.0f, 0.0f, 1.0f}}, 0.0f, phase1_depth_store, false);
   if(!active_assets.empty())
     record_draws();
-  cmd_buf.end_rendering(*m_instance, !run_hiz_cull);
 
   if(allow_hiz)
+  {
+    cmd_buf.end_rendering(*m_instance, !run_hiz_cull && end_render_pass);
     build_hiz_pyramid(cmd_buf, frame_idx, viewport_w, viewport_h);
+    if(!run_hiz_cull && !end_render_pass)
+      cmd_buf.begin_rendering(*m_instance, false, {{0.0f, 0.0f, 0.0f, 1.0f}}, 0.0f, VK_ATTACHMENT_STORE_OP_DONT_CARE, true);
+  }
+  else if(end_render_pass)
+  {
+    cmd_buf.end_rendering(*m_instance, true);
+  }
 
   if(run_hiz_cull)
   {
@@ -1057,7 +1068,8 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
     cmd_buf.begin_rendering(*m_instance, false, {{0.0f, 0.0f, 0.0f, 1.0f}}, 0.0f, VK_ATTACHMENT_STORE_OP_DONT_CARE, true);
     if(!active_assets.empty())
       record_draws();
-    cmd_buf.end_rendering(*m_instance, true);
+    if(end_render_pass)
+      cmd_buf.end_rendering(*m_instance, true);
   }
 
   if(allow_hiz)

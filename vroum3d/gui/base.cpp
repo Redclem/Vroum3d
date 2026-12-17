@@ -209,25 +209,21 @@ void Base::init_command_buffers()
   vk_check(vkAllocateCommandBuffers(m_device, &cmdai, m_cmd_bufs.data()));
 }
 
-void Base::build_render_buffer()
+void Base::upload_buffers()
 {
   VkDeviceSize buffer_ofs(m_buffer_size * instance()->next_frame());
   char* data_ptr = m_mapped_buffer_ptr + buffer_ofs;
 
   for(auto elem = m_first_element; elem; elem = elem->next_element()) { elem->upload_buffer(data_ptr); }
 
-  bool has_highlight = (m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f);
-  if(has_highlight)
+  if(m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f)
     Element::rect_write_buffer(data_ptr + m_highlight_buffer_ofs, m_hovered_elem->position());
+}
 
-  auto cmd_buf = m_cmd_bufs[instance()->next_frame()];
-
-  vk_check(vkResetCommandBuffer(cmd_buf, 0));
-
-  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
-
-  vk_check(vkBeginCommandBuffer(cmd_buf, &bi));
-  m_instance->begin_rendering(cmd_buf, false, {{1.0f, 1.0f, 1.0f, 0.0f}});
+void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
+{
+  VkDeviceSize buffer_ofs(m_buffer_size * instance()->next_frame());
+  bool has_highlight = (m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f);
 
   Math::vec2 twice_inv_size = 2.0f / Math::vec2(instance()->w(), instance()->h());
   VkViewport vp{0, 0, float(instance()->w()), float(instance()->h()), 0.0, 1.0};
@@ -245,18 +241,18 @@ void Base::build_render_buffer()
   auto draw_layer_commands = [&](const RenderCommands &rc) {
     if(rc.fills.size())
     {
-      vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fill_pipe.pipeline());
-      vkCmdSetViewport(cmd_buf, 0, 1, &vp);
-      vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
+      cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fill_pipe.pipeline());
+      cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
+      cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
 
       for(auto cmd: rc.fills)
       {
         pc.color = cmd.color;
-        vkCmdPushConstants(cmd_buf, m_fill_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        cmd_buf.cmd(vkCmdPushConstants, m_fill_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, uint32_t(sizeof(pc)), &pc);
 
         cmd.buffer_ofs += buffer_ofs;
-        vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.buffer_ofs);
-        vkCmdDraw(cmd_buf, cmd.n_vertex, 1, 0, 0);
+        cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &m_buffer, &cmd.buffer_ofs);
+        cmd_buf.cmd(vkCmdDraw, cmd.n_vertex, 1, 0, 0);
       }
     }
 
@@ -264,30 +260,30 @@ void Base::build_render_buffer()
     {
       pc.color = {1, 1, 1, 1};
 
-      vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.pipeline());
-      vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
+      cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.pipeline());
+      cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
 
-      vkCmdSetViewport(cmd_buf, 0, 1, &vp);
-      vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
+      cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
+      cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
 
       for(auto cmd: rc.textures)
       {
         pc.texture_index = cmd.texture_id;
-        vkCmdPushConstants(cmd_buf, m_textured_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        cmd_buf.cmd(vkCmdPushConstants, m_textured_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, uint32_t(sizeof(pc)), &pc);
 
         cmd.buffer_ofs += buffer_ofs;
-        vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.buffer_ofs);
-        vkCmdDraw(cmd_buf, cmd.n_vertex, 1, 0, 0);
+        cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &m_buffer, &cmd.buffer_ofs);
+        cmd_buf.cmd(vkCmdDraw, cmd.n_vertex, 1, 0, 0);
       }
     }
 
     if(rc.texts.size())
     {
-      vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.pipeline());
-      vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
+      cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.pipeline());
+      cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
 
-      vkCmdSetViewport(cmd_buf, 0, 1, &vp);
-      vkCmdSetScissor(cmd_buf, 0, 1, &scissor);
+      cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
+      cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
 
       for(auto cmd: rc.texts)
       {
@@ -295,12 +291,12 @@ void Base::build_render_buffer()
         cmd.index_buffer_ofs += buffer_ofs;
         pc.color = cmd.color;
         pc.texture_index = cmd.texture_id;
-        vkCmdPushConstants(cmd_buf, m_text_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        cmd_buf.cmd(vkCmdPushConstants, m_text_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, uint32_t(sizeof(pc)), &pc);
 
-        vkCmdBindVertexBuffers(cmd_buf, 0, 1, &m_buffer, &cmd.vertex_buffer_ofs);
-        vkCmdBindIndexBuffer(cmd_buf, m_buffer, cmd.index_buffer_ofs, VK_INDEX_TYPE_UINT16);
+        cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &m_buffer, &cmd.vertex_buffer_ofs);
+        cmd_buf.cmd(vkCmdBindIndexBuffer, m_buffer, cmd.index_buffer_ofs, VK_INDEX_TYPE_UINT16);
 
-        vkCmdDrawIndexed(cmd_buf, cmd.n_index, 1, 0, 0, 0);
+        cmd_buf.cmd(vkCmdDrawIndexed, cmd.n_index, 1, 0, 0, 0);
       }
     }
   };
@@ -317,6 +313,22 @@ void Base::build_render_buffer()
 
     draw_layer_commands(m_render_commands);
   }
+}
+
+void Base::build_render_buffer()
+{
+  upload_buffers();
+
+  auto cmd_buf = m_cmd_bufs[instance()->next_frame()];
+
+  vk_check(vkResetCommandBuffer(cmd_buf, 0));
+
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
+
+  vk_check(vkBeginCommandBuffer(cmd_buf, &bi));
+  m_instance->begin_rendering(cmd_buf, false, {{1.0f, 1.0f, 1.0f, 0.0f}});
+
+  record_draws(Core::CommandBufferRef<>(cmd_buf));
 
   instance()->end_rendering(cmd_buf);
 

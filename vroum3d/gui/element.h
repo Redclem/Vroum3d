@@ -185,14 +185,20 @@ public:
   void set_col_weight(std::uint32_t col, float weight)
   {
     if(m_col_weights.size() <= col)
+    {
       m_col_weights.resize(col + 1, 1.0f);
+      m_min_col_width.clear();
+    }
     m_col_weights[col] = weight < 0.0f ? 0.0f : weight;
   }
 
   void set_row_weight(std::uint32_t row, float weight)
   {
     if(m_row_weights.size() <= row)
+    {
       m_row_weights.resize(row + 1, 1.0f);
+      m_min_row_height.clear();
+    }
     m_row_weights[row] = weight < 0.0f ? 0.0f : weight;
   }
 
@@ -215,7 +221,11 @@ public:
   }
 
 private:
-  bool min_dimensions_computed() const { return m_grid_elements.empty() || !m_min_col_width.empty(); }
+  bool min_dimensions_computed() const
+  {
+    return m_grid_elements.empty() ||
+           (!m_min_col_width.empty() && m_min_col_width.size() >= m_col_weights.size() && m_min_row_height.size() >= m_row_weights.size());
+  }
 
   grid_elements_t m_grid_elements;
   std::vector<px_t> m_min_col_width, m_min_row_height;

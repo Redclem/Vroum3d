@@ -84,6 +84,7 @@ public:
 
   std::uint32_t root_node() const;
   const ModelAsset* asset() const;
+  const std::vector<std::uint32_t> &mesh_instances() const;
 
   void set_position(const Math::vec3 &pos);
   void translate(const Math::vec3 &delta);

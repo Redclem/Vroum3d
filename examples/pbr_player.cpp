@@ -1,10 +1,18 @@
 #include "../vroum3d/vroum3d.h"
 #include "collision/collision_world.h"
+#include "core/display.hpp"
+#include "core/instance.h"
+#include "core/instance_info.hpp"
+#include "core/pipeline.h"
+#include "gui/element.h"
+#include "pbr/gltf_pipeline.hpp"
+#include "pbr/model_asset.h"
 
 #include <SDL3/SDL.h>
 #include <chrono>
 #include <iostream>
 #include <vector>
+#include <vulkan/vulkan_core.h>
 
 using namespace Vroum3d::Core;
 using namespace Vroum3d::Math;
@@ -12,30 +20,119 @@ using namespace Vroum3d::Pbr;
 using namespace Vroum3d::Collision;
 using namespace Vroum3d::Gui;
 
-int main(int argc, char* argv[])
-{
-  const char* model_path = argc > 1 ? argv[1] : "models/animated.gltf";
+class GameGui : public Base {
+public:
+  GameGui(DisplayInstance &di, PipelineResource &pr) : Base(di, pr), m_grid(this), m_dialbox(this)
+  {
+    set_default_font("fonts/font.ttf");
+    m_grid.add_element(&m_dialbox, 1, 0);
+    m_grid.set_col_weight(0, 0.4f);
+    m_grid.set_col_weight(1, 0.2f);
+    m_grid.set_col_weight(2, 0.4f);
+    m_grid.set_row_weight(0, 0.0f);
+    m_grid.set_row_weight(1, 1.0f);
 
-  Display disp("Vroum3d PBR Player", 1280, 720);
-  DisplayInstance inst(disp, Vroum3d::Pbr::InstanceInfo<>());
-  PipelineResource pr(inst);
+    m_dialbox.set_text("NPC hit\nPress E to talk");
+    m_dialbox.set_horizontal_align(DialogueBox::HorizontalAlign::Centered);
+    m_dialbox.set_vertical_align(DialogueBox::VerticalAlign::Centered);
+    set_root_elem(&m_grid);
 
-  ModelAsset asset = ModelAsset::load(inst, model_path);
+    init();
+  }
 
-  PbrScene scene;
-  InstantiateOptions opts = {};
-  opts.apply_parent_transforms = true;
-  opts.recursive = true;
-  SceneObject ground = scene.instantiate_node(asset, "Ground", {}, opts);
-  SceneObject character = scene.instantiate_node(asset, "Character", {}, opts);
+  void enable(bool enabled) { m_grid.set_visible(enabled); }
 
+private:
+  Grid m_grid;
+  DialogueBox m_dialbox;
+};
+
+class Game : public Display,
+             DisplayInstance,
+             PipelineResource,
+             GameGui {
+
+public:
+  Game(int argc, char** argv) :
+    Display("Vroum3d PBR Player", 1280, 720), DisplayInstance(display(), Vroum3d::Pbr::InstanceInfo<>()), PipelineResource(static_cast<DisplayInstance &>(*this)),
+    GameGui(*this, *this)
+  {
+    const char* model_path = argc > 1 ? argv[1] : "models/animated.gltf";
+
+    asset = ModelAsset::load(*this, model_path);
+
+    InstantiateOptions opts = {};
+    opts.apply_parent_transforms = true;
+    opts.recursive = true;
+    ground = scene.instantiate_node(asset, "Ground", {}, opts);
+    player = scene.instantiate_node(asset, "Character", {}, opts);
+    NPC = scene.instantiate_node(asset, "Character", {}, opts);
+    NPC.set_position(vec3(0.0, 0.0, -8.0));
+
+    for(auto inst_idx: ground.mesh_instances())
+    {
+      auto &mi = scene.mesh_instance(inst_idx);
+      auto aabb = mi.asset->meshes()[mi.mesh_index].aabb;
+      aabb.offset(ground.world_position());
+      col_world.add(aabb);
+    }
+    {
+      auto &mi = scene.mesh_instance(NPC.mesh_instances()[0]);
+      auto aabb = mi.asset->meshes()[mi.mesh_index].aabb;
+      aabb.offset(NPC.world_position());
+      npc_id = col_world.add(aabb);
+    }
+
+    GameGui::enable(false);
+
+    armature = scene.instantiate_node(asset, "Armature", {}, opts);
+
+    armature.attach_to(player);
+  }
+
+  int run();
+
+  void try_jump()
+  {
+    if(player_state == PlayerState::WALKING)
+    {
+      player_state = PlayerState::IN_AIR;
+      player_speed += vec3(0.0, 5.0, 0.0);
+    }
+  }
+
+  void physics_tick()
+  {
+    constexpr float dt = 0.01f;
+    constexpr vec3 g = vec3(0, -10, 0);
+
+    if(player_state == PlayerState::IN_AIR)
+    {
+      player_speed += g * dt;
+      player_pos += player_speed * dt;
+    }
+  }
+
+private:
+  enum class PlayerState
+  {
+    WALKING,
+    IN_AIR,
+    TALKING
+  } player_state = PlayerState::WALKING;
+
+  vec3 player_speed = {0}, player_pos = {0};
+  SceneObject ground, player, NPC, armature;
   CollisionWorld col_world;
-  col_world.add(ground.asset()->aabb());
+  PbrScene scene;
 
-  SceneObject armature = scene.instantiate_node(asset, "Armature", {}, opts);
+  ColliderId npc_id;
 
-  armature.attach_to(character);
+  ModelAsset asset;
+};
 
+int Game::run()
+{
   int arm_node_id = armature.find_node("Arm.R");
   if(arm_node_id == -1)
   {
@@ -45,25 +142,13 @@ int main(int argc, char* argv[])
 
   const auto &arm_node = scene.node(arm_node_id);
 
-  if(!ground || !character)
+  if(!ground || !player)
   {
     std::cout << "Could not load mesh\n";
     return 1;
   }
 
-  std::size_t current_clip = 0;
-  if(!asset.animations().empty())
-  {
-    ground.play_animation(0);
-    std::cout << "Loaded " << asset.animations().size() << " animation clip(s); playing [0] " << asset.animations()[0].name << " (" << asset.animations()[0].duration
-              << "s)\n";
-  }
-  else
-  {
-    std::cout << "No animation clips found in " << model_path << "\n";
-  }
-
-  PbrRenderer renderer(inst, pr);
+  PbrRenderer renderer(*this, *this);
   if(asset.lights().empty())
     renderer.set_lights(ShadowMapManager::default_lights(), vec3(0.08f));
   else
@@ -74,26 +159,23 @@ int main(int argc, char* argv[])
   uint32_t max_lights = std::max(16u, uint32_t(asset.lights().size()));
   renderer.init(asset, max_insts, max_pairs, max_lights);
 
-  PerspectiveCamera fps_cam =
-    !asset.cameras().empty() ? asset.cameras()[0].to_camera(float(inst.w()) / float(inst.h()))
-                             : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(inst.w()) / float(inst.h()));
+  PerspectiveCamera fps_cam = !asset.cameras().empty()
+                                ? asset.cameras()[0].to_camera(float(w()) / float(h()))
+                                : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(w()) / float(h()));
   const auto &aabb = asset.aabb();
   const bool aabb_valid = aabb.min.x <= aabb.max.x;
   vec3 model_center = aabb_valid ? (aabb.min + aabb.max) * 0.5f : vec3(0.0f, 1.0f, 0.0f);
   float model_radius = aabb_valid ? std::max(1.0f, (aabb.max - aabb.min).norm() * 0.75f) : 4.0f;
-  ThirdPersonCamera orbit_cam(model_center, model_radius, {}, 0.0f, -0.2f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(inst.w()) / float(inst.h()));
+  ThirdPersonCamera orbit_cam(model_center, model_radius, {}, 0.0f, -0.2f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(w()) / float(h()));
   bool use_orbit = true;
   PerspectiveCamera* active_cam = &orbit_cam;
 
-  CommandPool pool(inst, inst.graphic_queue_index(), VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT | VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
-  CommandBufferVector cmd_bufs(inst, pool, DisplayInstance::c_frames_in_flight);
+  CommandPool pool(*this, graphic_queue_index(), VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT | VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
+  CommandBufferVector cmd_bufs(*this, pool, c_frames_in_flight);
 
   auto prev_time = std::chrono::steady_clock::now();
   bool run = true;
-  bool paused = false;
   bool mouse_look = false;
-
-  vec3 char_pos(0);
 
   while(run)
   {
@@ -104,45 +186,36 @@ int main(int argc, char* argv[])
     SDL_Event ev;
     while(SDL_PollEvent(&ev))
     {
+      handle_event(ev);
       switch(ev.type)
       {
       case SDL_EVENT_QUIT: run = false; break;
       case SDL_EVENT_WINDOW_RESIZED:
-        fps_cam.set_aspect(float(inst.w()) / float(inst.h()));
-        orbit_cam.set_aspect(float(inst.w()) / float(inst.h()));
+        fps_cam.set_aspect(float(w()) / float(h()));
+        orbit_cam.set_aspect(float(w()) / float(h()));
         break;
       case SDL_EVENT_KEY_DOWN:
         if(ev.key.scancode == SDL_SCANCODE_SPACE)
-          paused = !paused;
+          try_jump();
         else if(ev.key.scancode == SDL_SCANCODE_C)
         {
           use_orbit = !use_orbit;
           active_cam = use_orbit ? static_cast<PerspectiveCamera*>(&orbit_cam) : &fps_cam;
           std::cout << "Camera mode: " << (use_orbit ? "Orbit / Third-Person" : "FPS") << "\n";
         }
-        else if(!asset.animations().empty() && ev.key.scancode >= SDL_SCANCODE_1 && ev.key.scancode <= SDL_SCANCODE_9)
-        {
-          std::size_t idx = std::size_t(ev.key.scancode - SDL_SCANCODE_1);
-          if(idx < asset.animations().size() && idx != current_clip)
-          {
-            current_clip = idx;
-            ground.play_animation(current_clip);
-            std::cout << "Switched to clip [" << current_clip << "] " << asset.animations()[current_clip].name << "\n";
-          }
-        }
         break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if(ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)
         {
           mouse_look = true;
-          SDL_SetWindowRelativeMouseMode(disp.window(), true);
+          SDL_SetWindowRelativeMouseMode(Display::window(), true);
         }
         break;
       case SDL_EVENT_MOUSE_BUTTON_UP:
         if(ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)
         {
           mouse_look = false;
-          SDL_SetWindowRelativeMouseMode(disp.window(), false);
+          SDL_SetWindowRelativeMouseMode(Display::window(), false);
         }
         break;
       case SDL_EVENT_MOUSE_MOTION:
@@ -151,7 +224,32 @@ int main(int argc, char* argv[])
           active_cam->add_yaw(ev.motion.xrel * 0.003f);
           active_cam->add_pitch(ev.motion.yrel * 0.003f);
 
-          character.set_euler(M_PI - active_cam->yaw(), 0.0f);
+          if(use_orbit)
+          {
+            player.set_euler(M_PI - active_cam->yaw(), 0.0f);
+
+            auto ray = active_cam->center_ray();
+            ray.origin = vec3(arm_node.world_matrix * vec4(0, 0, 0, 1));
+
+            auto col = col_world.raycast(ray);
+            if(col.hit)
+            {
+              std::cout << "Hit : " << col.collider_id << std::endl;
+              if(col.collider_id == npc_id && col.distance <= 2.0f) { enable(true); }
+              else
+                enable(false);
+            }
+            else
+            {
+              std::cout << "No hit" << std::endl;
+              enable(false);
+            }
+
+            ray.direction = -ray.direction;
+
+            col = col_world.raycast(ray);
+            if(col.hit) orbit_cam.set_distance(std::min(col.distance, orbit_cam.distance()));
+          }
         }
         break;
       case SDL_EVENT_MOUSE_WHEEL:
@@ -176,32 +274,40 @@ int main(int argc, char* argv[])
     if(keys[SDL_SCANCODE_D]) move_delta += right * speed;
     if(keys[SDL_SCANCODE_A]) move_delta -= right * speed;
 
-    if(use_orbit)
-    {
-      char_pos += move_delta;
-      character.set_position(char_pos);
-      orbit_cam.set_target(vec3(arm_node.world_matrix * vec4(0, 0, 0, 1)));
-    }
+    player_pos += move_delta;
+    player.set_position(player_pos);
+
+    if(use_orbit) { orbit_cam.set_target(vec3(arm_node.world_matrix * vec4(0, 0, 0, 1))); }
     else
       fps_cam.add_position(move_delta);
 
-    if(!paused) scene.update_animations(dt);
-
-    if(inst.render_done() && inst.acquire_next_image())
+    if(render_done() && acquire_next_image())
     {
-      auto cmd_buf = cmd_bufs[inst.next_frame()];
+      upload_buffers();
+
+      auto cmd_buf = cmd_bufs[next_frame()];
       cmd_buf.reset();
       cmd_buf.begin_primary();
 
       renderer.render_dynamic_shadows(cmd_buf, scene);
-      renderer.cull_config().fov_y_rad = active_cam->fov_y();
-      renderer.render(cmd_buf, scene, *active_cam, inst.w(), inst.h());
+      renderer.render(cmd_buf, scene, *active_cam, w(), h(), 0, false);
+      record_draws(cmd_buf);
+
+      cmd_buf.end_rendering(*this);
 
       cmd_buf.end();
-      inst.submit_render_present(cmd_buf.cmd_buf());
+      submit_render_present(cmd_buf.cmd_buf());
+
+      physics_tick();
     }
   }
 
-  inst.wait_renders_done();
+  wait_renders_done();
   return 0;
+}
+
+int main(int argc, char* argv[])
+{
+  Game gm(argc, argv);
+  return gm.run();
 }
