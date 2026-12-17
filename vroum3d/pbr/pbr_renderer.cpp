@@ -503,6 +503,7 @@ void PbrRenderer::destroy_hiz_resources()
   m_hiz_mip_views.clear();
   m_hiz_mip_sets.clear();
   m_hiz_mip0_sets.fill(VK_NULL_HANDLE);
+  m_bound_depth_views.fill(VK_NULL_HANDLE);
   m_hiz_pool.reset();
   m_hiz_image.destroy();
   m_hiz_w = 0;
@@ -517,7 +518,35 @@ void PbrRenderer::ensure_hiz_resources(uint32_t viewport_w, uint32_t viewport_h)
   const uint32_t target_h = std::max(1u, std::bit_floor(viewport_h));
 
   if(m_hiz_w == target_w && m_hiz_h == target_h && m_hiz_image.image() != VK_NULL_HANDLE)
+  {
+    bool depth_changed = false;
+    for(uint32_t frame = 0; frame < Instance::c_frames_in_flight; ++frame)
+    {
+      if(m_bound_depth_views[frame] != m_instance->depth_view(frame))
+      {
+        depth_changed = true;
+        break;
+      }
+    }
+    if(depth_changed)
+    {
+      m_instance->wait_renders_done();
+      using namespace UpdateDescriptorSet;
+      for(uint32_t frame = 0; frame < Instance::c_frames_in_flight; ++frame)
+      {
+        VkImageView dv = m_instance->depth_view(frame);
+        m_bound_depth_views[frame] = dv;
+        if(dv != VK_NULL_HANDLE)
+        {
+          update_descriptor_sets(
+            m_instance->device(),
+            WriteImages<>({m_hiz_mip0_sets[frame], 0, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, {{VK_NULL_HANDLE, dv, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}));
+        }
+      }
+      m_hiz_valid = false;
+    }
     return;
+  }
 
   m_instance->wait_renders_done();
   destroy_hiz_resources();
@@ -580,10 +609,11 @@ void PbrRenderer::ensure_hiz_resources(uint32_t viewport_w, uint32_t viewport_h)
   for(uint32_t frame = 0; frame < n_frames; ++frame)
   {
     m_hiz_mip0_sets[frame] = m_hiz_pool->allocate_descriptor_set(hiz_layout);
+    m_bound_depth_views[frame] = m_instance->depth_view(frame);
     update_descriptor_sets(
       m_instance->device(),
       WriteImages<>({m_hiz_mip0_sets[frame], 0, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                    {{VK_NULL_HANDLE, m_instance->depth_view(frame), VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
+                    {{VK_NULL_HANDLE, m_bound_depth_views[frame], VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
       WriteImages<>({m_hiz_mip0_sets[frame], 1, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{m_dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
       WriteImages<>({m_hiz_mip0_sets[frame], 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                     {{VK_NULL_HANDLE, m_hiz_mip_views[0], VK_IMAGE_LAYOUT_GENERAL}}));
@@ -863,7 +893,7 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
                                   float znear, const vec3 &cam_pos, uint32_t viewport_w, uint32_t viewport_h, uint32_t debug_mode, bool allow_hiz,
                                   bool end_render_pass)
 {
-  if(!m_initialized)
+  if(!m_initialized || viewport_w == 0 || viewport_h == 0)
     return;
 
   ensure_scene_assets_registered(scene);

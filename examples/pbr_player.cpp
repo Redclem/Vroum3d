@@ -10,6 +10,7 @@
 #include "pbr/model_asset.h"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_scancode.h>
 #include <chrono>
 #include <iostream>
 #include <vector>
@@ -31,7 +32,7 @@ public:
     m_health_bar.set_text("Health : 100 / 100");
     m_health_bar.set_fill_color(vec4(1.0, 0.0, 0.0, 1.0));
 
-    m_grid.add_element(&m_stamina_bar, 0, 1);
+    m_grid.add_element(&m_stamina_bar, 1, 0);
     m_stamina_bar.set_text("Stamina : 100 / 100");
     m_stamina_bar.set_fill_color(vec4(0.0, 1.0, 0.0, 1.0));
 
@@ -41,16 +42,18 @@ public:
     opts.col_span = 4;
     m_grid.add_element(&m_dialogue_box, 0, 3, opts);
 
-    m_grid.set_col_weight(0, 0.2f);
-    m_grid.set_col_weight(1, 0.2f);
-    m_grid.set_col_weight(3, 0.4f);
+    m_grid.set_col_weight(0, 0.0f);
+    m_grid.set_col_weight(1, 0.0f);
+    m_grid.set_col_weight(2, 1.0f);
+    m_grid.set_col_weight(3, 0.0f);
     m_grid.set_row_weight(0, 0.0f);
+    m_grid.set_row_weight(1, 0.0f);
     m_grid.set_row_weight(2, 1.0f);
 
     m_top_indicator.set_text("NPC hit\nPress E to talk");
     m_top_indicator.set_horizontal_align(TextArea::HorizontalAlign::Centered);
     m_top_indicator.set_vertical_align(TextArea::VerticalAlign::Centered);
-    m_grid.add_element(&m_top_indicator, 2, 0);
+    m_grid.add_element(&m_top_indicator, 3, 0);
     set_root_elem(&m_grid);
 
     init();
@@ -180,6 +183,25 @@ public:
     last_tick = now;
 
     player.set_position(player_pos);
+
+    auto ray = active_cam->center_ray();
+
+    if(use_orbit)
+      ray.origin += orbit_cam.distance() * ray.direction;
+
+    npc_hit = col_world.raycast(ray, 1000.0f, 4);
+
+    if(npc_hit.hit && npc_hit.distance <= 2.0f)
+    {
+      std::cout << "Hit" << std::endl;
+      if(player_state == PlayerState::WALKING)
+        enable_dialogue_tip(true);
+    }
+    else
+    {
+      std::cout << "No hit" << std::endl;
+      enable_dialogue_tip(false);
+    }
   }
 
 private:
@@ -203,8 +225,13 @@ private:
   physics_clock_t::time_point last_tick;
 
   ColliderId npc_id, player_col_id;
+  RayHit npc_hit;
 
   ModelAsset asset;
+  ThirdPersonCamera orbit_cam;
+  PerspectiveCamera fps_cam;
+
+  bool use_orbit = true;
 };
 
 int Game::run()
@@ -235,15 +262,13 @@ int Game::run()
   uint32_t max_lights = std::max(16u, uint32_t(asset.lights().size()));
   renderer.init(asset, max_insts, max_pairs, max_lights);
 
-  PerspectiveCamera fps_cam = !asset.cameras().empty()
-                                ? asset.cameras()[0].to_camera(float(w()) / float(h()))
-                                : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(w()) / float(h()));
+  fps_cam = !asset.cameras().empty() ? asset.cameras()[0].to_camera(float(w()) / float(h()))
+                                     : PerspectiveCamera(vec3(0.0f, 1.5f, 4.0f), 0.0f, 0.0f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(w()) / float(h()));
   const auto &aabb = asset.aabb();
   const bool aabb_valid = aabb.min.x <= aabb.max.x;
   vec3 model_center = aabb_valid ? (aabb.min + aabb.max) * 0.5f : vec3(0.0f, 1.0f, 0.0f);
   float model_radius = aabb_valid ? std::max(1.0f, (aabb.max - aabb.min).norm() * 0.75f) : 4.0f;
-  ThirdPersonCamera orbit_cam(model_center, model_radius, {}, 0.0f, -0.2f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(w()) / float(h()));
-  bool use_orbit = true;
+  orbit_cam = {model_center, model_radius, {}, 0.0f, -0.2f, PerspectiveCamera::c_default_fov_x, 0.1f, 500.0f, float(w()) / float(h())};
   active_cam = &orbit_cam;
 
   CommandPool pool(*this, graphic_queue_index(), VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT | VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
@@ -261,81 +286,80 @@ int Game::run()
     SDL_Event ev;
     while(SDL_PollEvent(&ev))
     {
-      handle_event(ev);
-      switch(ev.type)
-      {
-      case SDL_EVENT_QUIT: run = false; break;
-      case SDL_EVENT_WINDOW_RESIZED:
-        fps_cam.set_aspect(float(w()) / float(h()));
-        orbit_cam.set_aspect(float(w()) / float(h()));
-        break;
-      case SDL_EVENT_KEY_DOWN:
-        if(ev.key.scancode == SDL_SCANCODE_SPACE)
-          try_jump();
-        else if(ev.key.scancode == SDL_SCANCODE_C)
+      if(!handle_event(ev))
+        switch(ev.type)
         {
-          use_orbit = !use_orbit;
-          active_cam = use_orbit ? static_cast<PerspectiveCamera*>(&orbit_cam) : &fps_cam;
-          std::cout << "Camera mode: " << (use_orbit ? "Orbit / Third-Person" : "FPS") << "\n";
-        }
-        break;
-      case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        if(ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)
-        {
-          mouse_look = true;
-          SDL_SetWindowRelativeMouseMode(Display::window(), true);
-        }
-        break;
-      case SDL_EVENT_MOUSE_BUTTON_UP:
-        if(ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)
-        {
-          mouse_look = false;
-          SDL_SetWindowRelativeMouseMode(Display::window(), false);
-        }
-        break;
-      case SDL_EVENT_MOUSE_MOTION:
-        if(mouse_look)
-        {
-          active_cam->add_yaw(ev.motion.xrel * 0.003f);
-          active_cam->add_pitch(ev.motion.yrel * 0.003f);
-
-          if(use_orbit)
+        case SDL_EVENT_QUIT: run = false; break;
+        case SDL_EVENT_WINDOW_RESIZED:
+          fps_cam.set_aspect(float(w()) / float(h()));
+          orbit_cam.set_aspect(float(w()) / float(h()));
+          break;
+        case SDL_EVENT_KEY_DOWN:
+          if(ev.key.scancode == SDL_SCANCODE_SPACE)
+            try_jump();
+          else if(ev.key.scancode == SDL_SCANCODE_C)
           {
-            player.set_euler(M_PI - active_cam->yaw(), 0.0f);
-
-            auto ray = active_cam->center_ray();
-            ray.origin = vec3(arm_node.world_matrix * vec4(0, 0, 0, 1));
-
-            auto col = col_world.raycast(ray);
-            if(col.hit)
+            use_orbit = !use_orbit;
+            active_cam = use_orbit ? static_cast<PerspectiveCamera*>(&orbit_cam) : &fps_cam;
+            std::cout << "Camera mode: " << (use_orbit ? "Orbit / Third-Person" : "FPS") << "\n";
+          }
+          else if(ev.key.scancode == SDL_SCANCODE_E)
+          {
+            if(player_state == PlayerState::WALKING && npc_hit.hit)
             {
-              std::cout << "Hit : " << col.collider_id << std::endl;
-              if(col.collider_id == npc_id && col.distance <= 2.0f)
-              {
-                enable_dialogue_tip(true);
-              }
-              else
-                enable_dialogue_tip(false);
-            }
-            else
-            {
-              std::cout << "No hit" << std::endl;
+              player_state = PlayerState::TALKING;
+              enable_dialogue(true);
               enable_dialogue_tip(false);
             }
-
-            ray.direction = -ray.direction;
-
-            col = col_world.raycast(ray, 1000.0f, 1);
-            if(col.hit)
-              orbit_cam.set_distance(std::min(col.distance, orbit_cam.distance()));
           }
+          else if(ev.key.scancode == SDL_SCANCODE_ESCAPE)
+          {
+            if(player_state == PlayerState::TALKING)
+            {
+              player_state = PlayerState::WALKING;
+              enable_dialogue(false);
+            }
+          }
+          break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+          if(ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)
+          {
+            mouse_look = true;
+            SDL_SetWindowRelativeMouseMode(Display::window(), true);
+          }
+          break;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+          if(ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)
+          {
+            mouse_look = false;
+            SDL_SetWindowRelativeMouseMode(Display::window(), false);
+          }
+          break;
+        case SDL_EVENT_MOUSE_MOTION:
+          if(mouse_look)
+          {
+            active_cam->add_yaw(ev.motion.xrel * 0.003f);
+            active_cam->add_pitch(ev.motion.yrel * 0.003f);
+
+            if(use_orbit)
+            {
+              player.set_euler(M_PI - active_cam->yaw(), 0.0f);
+
+              auto ray = active_cam->center_ray();
+
+              ray.direction = -ray.direction;
+
+              auto col = col_world.raycast(ray, 1000.0f, 1);
+              if(col.hit)
+                orbit_cam.set_distance(std::min(col.distance, orbit_cam.distance()));
+            }
+          }
+          break;
+        case SDL_EVENT_MOUSE_WHEEL:
+          if(use_orbit)
+            orbit_cam.add_distance(-ev.wheel.y * 0.35f);
+          break;
         }
-        break;
-      case SDL_EVENT_MOUSE_WHEEL:
-        if(use_orbit)
-          orbit_cam.add_distance(-ev.wheel.y * 0.35f);
-        break;
-      }
     }
     if(!run)
       break;

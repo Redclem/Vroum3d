@@ -256,6 +256,7 @@ private:
   std::vector<VkImageView> m_hiz_mip_views;
   std::optional<Core::DescriptorPool> m_hiz_pool;
   std::array<VkDescriptorSet, Core::Instance::c_frames_in_flight> m_hiz_mip0_sets{};
+  std::array<VkImageView, Core::Instance::c_frames_in_flight> m_bound_depth_views{};
   std::vector<VkDescriptorSet> m_hiz_mip_sets;
   uint32_t m_hiz_w = 0;
   uint32_t m_hiz_h = 0;
