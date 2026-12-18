@@ -324,6 +324,7 @@ private:
   std::vector<Layer> m_layers;
   Element *m_first_element = nullptr;
   Element *m_hovered_elem = nullptr, *m_active_elem = nullptr, *m_text_focus_elem = nullptr;
+  Element *m_popup_elem = nullptr, *m_popup_owner = nullptr;
   VkDeviceSize m_highlight_buffer_ofs = 0;
 
   Core::DisplayInstance* m_instance;
@@ -443,6 +444,12 @@ public:
   void set_text_focus(Element* elem);
 
   void clear_text_focus() { set_text_focus(nullptr); }
+
+  Element* popup_elem() const { return m_popup_elem; }
+
+  void set_popup_elem(Element* elem, Element* owner = nullptr);
+
+  void close_popup() { set_popup_elem(nullptr, nullptr); }
 
   bool handle_event(const SDL_Event &ev);
 

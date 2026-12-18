@@ -187,6 +187,52 @@ int main(int, char*[])
   check(s_corner.position().x == 0.0f && s_corner.position().w == 40.0f);
   check(s_corner.position().y == 100.0f && s_corner.position().h == 20.0f);
 
+  // Scissor stack intersection and RenderCommands capture
+  RenderCommands scissor_rc;
+  scissor_rc.push_scissor({10.0f, 10.0f, 100.0f, 100.0f});
+  scissor_rc.push_scissor({50.0f, 60.0f, 100.0f, 100.0f});
+  scissor_rc.fill(0, 4);
+  check(scissor_rc.fills.size() == 1 && scissor_rc.fills[0].scissor.has_value());
+  check(scissor_rc.fills[0].scissor->x == 50.0f && scissor_rc.fills[0].scissor->y == 60.0f);
+  check(scissor_rc.fills[0].scissor->w == 60.0f && scissor_rc.fills[0].scissor->h == 50.0f);
+  scissor_rc.pop_scissor();
+  scissor_rc.pop_scissor();
+  scissor_rc.fill(4, 4);
+  check(!scissor_rc.fills[1].scissor.has_value());
+
+  // ScrollArea scroll clamping, wheel scrolling, and clipped hit_test
+  Spacer tall_child_top(nullptr, 80.0f, 100.0f);
+  Spacer tall_child_bot(nullptr, 80.0f, 100.0f);
+  Grid tall_grid(nullptr);
+  tall_grid.set_row_weight(0, 0.0f);
+  tall_grid.set_row_weight(1, 0.0f);
+  tall_grid.add_element(&tall_child_top, 0, 0);
+  tall_grid.add_element(&tall_child_bot, 0, 1);
+
+  ScrollArea sa(nullptr, &tall_grid, 2.0f, 0.0f);
+  sa.set_position({0.0f, 0.0f, 100.0f, 84.0f}); // inner height = 80, content height = 200 -> max_scroll = 120
+  sa.arrange();
+  check(sa.needs_scrollbar());
+  check(sa.max_scroll() == 120.0f);
+  check(sa.scroll_offset() == 0.0f);
+  check(tall_grid.position().y == 2.0f);
+
+  // Scroll down by 2 steps (delta.y = -2 * 24 = +48 offset)
+  check(sa.on_event(Event{Event::Scroll{{50.0f, 40.0f}, {0.0f, -2.0f}}}));
+  check(sa.scroll_offset() == 48.0f);
+  check(tall_grid.position().y == 2.0f - 48.0f);
+
+  // Clamp beyond max_scroll
+  sa.set_scroll_offset(999.0f);
+  check(sa.scroll_offset() == 120.0f);
+
+  // ScrollArea content_margin insets content and increases scrollable height
+  sa.set_scroll_offset(0.0f);
+  sa.set_content_margin(5.0f);
+  check(sa.max_scroll() == 130.0f);
+  check(tall_grid.position().x == 7.0f && tall_grid.position().y == 7.0f);
+  check(tall_grid.position().w == 100.0f - 4.0f - sa.scrollbar_width() - 10.0f);
+
   // Automatic layout propagation through FramedElement -> Grid
   Spacer inner_sp(nullptr, 20.0f, 10.0f);
   Spacer sibling_sp(nullptr, 20.0f, 10.0f);
@@ -213,6 +259,7 @@ int main(int, char*[])
   prop_grid.set_col_weight(0, 1.0f);
   prop_grid.set_col_weight(1, 1.0f);
   check(framed.position().w > 70.0f);
+
 
   return 0;
 }

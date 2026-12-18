@@ -4,8 +4,10 @@
 #include "../volk_wrapper.h"
 #include "../math/vec.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -181,12 +183,14 @@ struct RenderCommands
   {
     VkDeviceSize buffer_ofs, n_vertex;
     Vroum3d::Math::vec4 color = {0.0f, 0.0f, 0.0f, 1.0f};
+    std::optional<Rect> scissor = std::nullopt;
   };
 
   struct Textured
   {
     VkDeviceSize buffer_ofs, n_vertex;
     std::uint32_t texture_id;
+    std::optional<Rect> scissor = std::nullopt;
   };
 
   struct Text
@@ -194,29 +198,60 @@ struct RenderCommands
     VkDeviceSize vertex_buffer_ofs, index_buffer_ofs, n_index;
     std::uint32_t texture_id;
     Vroum3d::Math::vec4 color = {0.0f, 0.0f, 0.0f, 1.0f};
+    std::optional<Rect> scissor = std::nullopt;
   };
 
   std::vector<Fill> fills;
   std::vector<Textured> textures;
   std::vector<Text> texts;
+  std::vector<Rect> scissor_stack;
 
-  template<typename... Args>
-  void fill(Args &&... ags)
-  { fills.emplace_back(std::forward<Args>(ags)...); }
+  static Rect intersect_rects(const Rect &a, const Rect &b)
+  {
+    px_t x0 = std::max(a.x, b.x);
+    px_t y0 = std::max(a.y, b.y);
+    px_t x1 = std::min(a.x + a.w, b.x + b.w);
+    px_t y1 = std::min(a.y + a.h, b.y + b.h);
+    return {x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0)};
+  }
 
-  template<typename... Args>
-  void texture(Args &&... ags)
-  { textures.emplace_back(std::forward<Args>(ags)...); }
+  void push_scissor(const Rect &r)
+  {
+    if(scissor_stack.empty())
+      scissor_stack.push_back(r);
+    else
+      scissor_stack.push_back(intersect_rects(scissor_stack.back(), r));
+  }
 
-  template<typename... Args>
-  void text(Args &&... ags)
-  { texts.emplace_back(std::forward<Args>(ags)...); }
+  void pop_scissor()
+  {
+    if(!scissor_stack.empty())
+      scissor_stack.pop_back();
+  }
+
+  std::optional<Rect> current_scissor() const
+  {
+    if(scissor_stack.empty())
+      return std::nullopt;
+    return scissor_stack.back();
+  }
+
+  void fill(VkDeviceSize buffer_ofs, VkDeviceSize n_vertex, const Vroum3d::Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f})
+  { fills.push_back({buffer_ofs, n_vertex, color, current_scissor()}); }
+
+  void texture(VkDeviceSize buffer_ofs, VkDeviceSize n_vertex, std::uint32_t texture_id)
+  { textures.push_back({buffer_ofs, n_vertex, texture_id, current_scissor()}); }
+
+  void text(VkDeviceSize vertex_buffer_ofs, VkDeviceSize index_buffer_ofs, VkDeviceSize n_index, std::uint32_t texture_id,
+            const Vroum3d::Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f})
+  { texts.push_back({vertex_buffer_ofs, index_buffer_ofs, n_index, texture_id, color, current_scissor()}); }
 
   void clear()
   {
     fills.clear();
     textures.clear();
     texts.clear();
+    scissor_stack.clear();
   }
 };
 

@@ -120,9 +120,10 @@ void Label::arrange()
   if(!m_font)
     return;
 
+  Rect inner = Rect(position()).shrink(m_padding);
   Rect bbox = m_font->glyphs.compute_text_size(m_text);
 
-  m_text_orig = {position().x + position().w / 2 - bbox.w / 2, position().y + position().h / 2 - bbox.h / 2};
+  m_text_orig = {inner.x + inner.w / 2 - bbox.w / 2, inner.y + inner.h / 2 - bbox.h / 2};
 
   m_text_orig -= Math::vec2{bbox.x, bbox.y};
 }
@@ -134,9 +135,10 @@ void Label::record_render_commands(RenderCommands &rc)
 
 Extent Label::get_min_dimensions()
 {
-  if(!m_font)
-    return {0.0f, 0.0f};
-  return m_font->glyphs.compute_text_size(m_text).extent();
+  Extent e = m_font ? m_font->glyphs.compute_text_size(m_text).extent() : Extent{0.0f, 0.0f};
+  e.w += 2.0f * m_padding;
+  e.h += 2.0f * m_padding;
+  return e;
 }
 
 void Grid::init()
@@ -1133,4 +1135,407 @@ void TextArea::record_render_commands(RenderCommands &rc)
   Frame::record_render_commands(rc);
   if(m_font)
     text_render(rc, base_ofs + sizeof(RectRenderData), m_n_glyphs, m_font->set_index, m_text_color);
+}
+
+ScrollArea::ScrollArea(Base* base, Element* content, px_t border, px_t margin, px_t content_margin) :
+  Frame(base, border, margin), m_content(content), m_content_margin(content_margin)
+{
+  if(m_content)
+    m_content->set_parent_element(this);
+}
+
+void ScrollArea::init()
+{
+  Frame::init();
+  if(m_content)
+  {
+    m_content->set_parent_element(this);
+    m_content->init();
+  }
+}
+
+void ScrollArea::set_content(Element* content)
+{
+  m_content = content;
+  if(m_content)
+    m_content->set_parent_element(this);
+  m_scroll_offset = 0.0f;
+  on_layout_change();
+}
+
+px_t ScrollArea::max_scroll() const
+{
+  Rect inner = Rect(position()).shrink(margin() + border());
+  return std::max(0.0f, m_content_height - inner.h);
+}
+
+bool ScrollArea::needs_scrollbar() const
+{
+  Rect inner = Rect(position()).shrink(margin() + border());
+  return m_content_height > inner.h && inner.h > 0.0f;
+}
+
+void ScrollArea::set_scroll_offset(px_t offset)
+{
+  px_t clamped = std::clamp(offset, 0.0f, max_scroll());
+  if(clamped == m_scroll_offset)
+    return;
+  m_scroll_offset = clamped;
+  arrange();
+}
+
+Rect ScrollArea::content_rect() const
+{
+  Rect inner = Rect(position()).shrink(margin() + border());
+  if(needs_scrollbar())
+    inner.w = std::max(0.0f, inner.w - m_scrollbar_width);
+  return inner;
+}
+
+Rect ScrollArea::scrollbar_rect() const
+{
+  Rect inner = Rect(position()).shrink(margin() + border());
+  px_t w = std::min(m_scrollbar_width, inner.w);
+  return {inner.x + inner.w - w, inner.y, w, inner.h};
+}
+
+Rect ScrollArea::thumb_rect() const
+{
+  Rect track = scrollbar_rect();
+  if(m_content_height <= 0.0f || track.h <= 0.0f)
+    return track;
+  px_t thumb_h = std::max(16.0f, track.h * (track.h / m_content_height));
+  thumb_h = std::min(thumb_h, track.h);
+  px_t max_off = max_scroll();
+  px_t ratio = (max_off > 0.0f) ? (m_scroll_offset / max_off) : 0.0f;
+  px_t thumb_y = track.y + (track.h - thumb_h) * ratio;
+  return {track.x, thumb_y, track.w, thumb_h};
+}
+
+Extent ScrollArea::get_min_dimensions()
+{
+  auto bord_marg = border() + margin();
+  Extent content_min = m_content ? m_content->get_min_dimensions() : Extent{0.0f, 0.0f};
+  content_min.w += 2.0f * m_content_margin;
+  content_min.h += 2.0f * m_content_margin;
+  return {2.0f * bord_marg + content_min.w + m_scrollbar_width, 2.0f * bord_marg + std::min(content_min.h, 48.0f)};
+}
+
+void ScrollArea::arrange()
+{
+  Rect inner = Rect(position()).shrink(margin() + border());
+  if(!m_content)
+  {
+    m_content_height = 0.0f;
+    m_scroll_offset = 0.0f;
+    return;
+  }
+
+  Extent content_min = m_content->get_min_dimensions();
+  m_content_height = std::max(inner.h, content_min.h + 2.0f * m_content_margin);
+  m_scroll_offset = std::clamp(m_scroll_offset, 0.0f, max_scroll());
+
+  Rect view = content_rect();
+  m_content->set_position({view.x + m_content_margin, view.y + m_content_margin - m_scroll_offset, std::max(0.0f, view.w - 2.0f * m_content_margin),
+                           std::max(0.0f, m_content_height - 2.0f * m_content_margin)});
+  m_content->arrange();
+}
+
+void ScrollArea::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  rect_write_buffer(base_ptr, Rect(position()).shrink(margin()));
+  rect_write_buffer(base_ptr + sizeof(RectRenderData), scrollbar_rect());
+  rect_write_buffer(base_ptr + 2 * sizeof(RectRenderData), thumb_rect());
+}
+
+void ScrollArea::record_render_commands(RenderCommands &rc)
+{
+  if(!visible())
+    return;
+
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_bg_color);
+
+  if(m_content && m_content->visible())
+  {
+    rc.push_scissor(content_rect());
+    m_content->record_render_commands(rc);
+    rc.pop_scissor();
+  }
+
+  if(needs_scrollbar())
+  {
+    rect_render(rc, base_ofs + sizeof(RectRenderData), m_track_color);
+    rect_render(rc, base_ofs + 2 * sizeof(RectRenderData), m_thumb_color);
+  }
+
+  Frame::record_render_commands(rc);
+}
+
+Element* ScrollArea::hit_test(Point p)
+{
+  if(!visible() || !position().contains(p))
+    return nullptr;
+
+  if(needs_scrollbar() && scrollbar_rect().contains(p))
+    return this;
+
+  if(m_content && content_rect().contains(p))
+  {
+    if(Element* hit = m_content->hit_test(p))
+      return hit;
+  }
+
+  return this;
+}
+
+bool ScrollArea::is_or_contains(const Element* target) const
+{
+  return this == target || (m_content && m_content->is_or_contains(target));
+}
+
+bool ScrollArea::on_event(const Event &ev)
+{
+  if(const auto* sc = ev.as<Event::Scroll>())
+  {
+    if(needs_scrollbar() && sc->delta.y != 0.0f)
+    {
+      set_scroll_offset(m_scroll_offset - sc->delta.y * m_scroll_step);
+      return true;
+    }
+    return false;
+  }
+  else if(const auto* mb = ev.as<Event::MouseButton>())
+  {
+    if(mb->button == SDL_BUTTON_LEFT)
+    {
+      if(mb->pressed && needs_scrollbar() && scrollbar_rect().contains(mb->pos))
+      {
+        m_dragging_thumb = true;
+        m_drag_start_y = mb->pos.y;
+        m_drag_start_offset = m_scroll_offset;
+        return true;
+      }
+      if(!mb->pressed && m_dragging_thumb)
+      {
+        m_dragging_thumb = false;
+        return true;
+      }
+    }
+  }
+  else if(const auto* mm = ev.as<Event::MouseMove>())
+  {
+    if(m_dragging_thumb && needs_scrollbar())
+    {
+      Rect track = scrollbar_rect();
+      Rect thumb = thumb_rect();
+      px_t movable = track.h - thumb.h;
+      if(movable > 0.0f)
+      {
+        px_t dy = mm->pos.y - m_drag_start_y;
+        set_scroll_offset(m_drag_start_offset + (dy / movable) * max_scroll());
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+Dropdown::Dropdown(Base* base, std::uint32_t max_glyphs, px_t border, px_t margin) :
+  Frame(base, border, margin), m_label(base, max_glyphs, ""), m_popup_grid(base), m_popup_scroll(base, &m_popup_grid, border, 0)
+{
+  m_label.set_parent_element(this);
+  m_label.set_color({1.0f, 1.0f, 1.0f, 1.0f});
+  m_popup_scroll.set_parent_element(this);
+  m_popup_grid.set_col_weight(0, 1.0f);
+  set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f});
+}
+
+void Dropdown::init()
+{
+  Frame::init();
+  m_label.init();
+  m_label.set_parent_element(this);
+  m_popup_scroll.init();
+  m_popup_scroll.set_parent_element(this);
+}
+
+void Dropdown::add_item(const std::string &text)
+{
+  std::size_t idx = m_items.size();
+  m_items.push_back(text);
+
+  m_item_buttons.emplace_back(m_base, text, px_t(1), px_t(0), m_item_bg_color);
+  Button &btn = m_item_buttons.back();
+  btn.set_text_color(m_label.color());
+  btn.set_on_click([this, idx]() {
+    select(idx);
+    close_popup();
+  });
+
+  m_popup_grid.set_row_weight(std::uint32_t(idx), 0.0f);
+  m_popup_grid.add_element(&btn, 0, std::uint32_t(idx));
+
+  if(idx == 0)
+  {
+    m_selected_index = 0;
+    m_label.set_text(text);
+  }
+}
+
+void Dropdown::select(std::size_t index)
+{
+  if(index >= m_items.size())
+    return;
+  m_selected_index = index;
+  m_label.set_text(m_items[index]);
+  if(m_on_select)
+    m_on_select(m_selected_index, m_items[m_selected_index]);
+}
+
+const std::string &Dropdown::selected_text() const
+{
+  static const std::string c_empty;
+  return (m_selected_index < m_items.size()) ? m_items[m_selected_index] : c_empty;
+}
+
+void Dropdown::set_text_color(const Math::vec4 &c)
+{
+  m_label.set_color(c);
+  for(auto &btn: m_item_buttons) btn.set_text_color(c);
+}
+
+void Dropdown::set_item_bg_color(const Math::vec4 &c)
+{
+  m_item_bg_color = c;
+  for(auto &btn: m_item_buttons) btn.set_bg_color(c);
+}
+
+Extent Dropdown::get_min_dimensions()
+{
+  Extent max_item = m_label.get_min_dimensions();
+  for(auto &btn: m_item_buttons)
+  {
+    Extent e = btn.get_min_dimensions();
+    max_item.w = std::max(max_item.w, e.w);
+    max_item.h = std::max(max_item.h, e.h);
+  }
+  auto bord_marg = border() + margin();
+  return {max_item.w + 2.0f * bord_marg + 20.0f, max_item.h + 2.0f * bord_marg};
+}
+
+void Dropdown::arrange()
+{
+  auto bord_marg = border() + margin();
+  px_t inner_w = std::max(0.0f, position().w - 2.0f * bord_marg - 16.0f);
+  px_t inner_h = std::max(0.0f, position().h - 2.0f * bord_marg);
+  m_label.set_position({position().x + bord_marg, position().y + bord_marg, inner_w, inner_h});
+  m_label.arrange();
+
+  if(is_open())
+    open_popup();
+}
+
+void Dropdown::upload_buffer(char* buffer_data_ptr)
+{
+  Frame::upload_buffer(buffer_data_ptr);
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  Rect inner = Rect(position()).shrink(margin());
+  rect_write_buffer(base_ptr, inner);
+
+  px_t ind_size = 6.0f;
+  px_t ind_x = inner.x + inner.w - border() - ind_size - 6.0f;
+  px_t ind_y = inner.y + (inner.h - ind_size) * 0.5f;
+  rect_write_buffer(base_ptr + sizeof(RectRenderData), Rect{ind_x, ind_y, ind_size, ind_size});
+}
+
+void Dropdown::record_render_commands(RenderCommands &rc)
+{
+  if(!visible())
+    return;
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_bg_color);
+  rect_render(rc, base_ofs + sizeof(RectRenderData), m_label.color());
+  Frame::record_render_commands(rc);
+  m_label.record_render_commands(rc);
+}
+
+bool Dropdown::is_or_contains(const Element* target) const
+{
+  return this == target || m_popup_scroll.is_or_contains(target);
+}
+
+bool Dropdown::is_open() const
+{
+  return m_base && m_base->popup_elem() == &m_popup_scroll;
+}
+
+void Dropdown::open_popup()
+{
+  if(!m_base || m_items.empty())
+    return;
+
+  px_t win_h = float(m_base->instance()->h());
+  px_t space_below = std::max(0.0f, win_h - (position().y + position().h));
+  px_t space_above = std::max(0.0f, position().y);
+
+  px_t content_h = m_popup_grid.get_min_dimensions().h + 2.0f * (m_popup_scroll.border() + m_popup_scroll.margin());
+  px_t desired_h = std::min(m_max_popup_height, content_h);
+
+  px_t popup_h = 0.0f;
+  px_t popup_y = 0.0f;
+  if(space_below >= desired_h || space_below >= space_above)
+  {
+    popup_h = std::min(desired_h, space_below);
+    popup_y = position().y + position().h;
+  }
+  else
+  {
+    popup_h = std::min(desired_h, space_above);
+    popup_y = position().y - popup_h;
+  }
+
+  m_popup_scroll.set_position({position().x, popup_y, position().w, popup_h});
+  m_popup_scroll.arrange();
+  m_base->set_popup_elem(&m_popup_scroll, this);
+}
+
+void Dropdown::close_popup()
+{
+  if(m_base && m_base->popup_elem() == &m_popup_scroll)
+    m_base->close_popup();
+}
+
+bool Dropdown::on_event(const Event &ev)
+{
+  if(const auto* mb = ev.as<Event::MouseButton>())
+  {
+    if(mb->button == SDL_BUTTON_LEFT)
+    {
+      if(mb->pressed)
+      {
+        m_pressed = true;
+        return true;
+      }
+      bool was_pressed = m_pressed;
+      m_pressed = false;
+      if(was_pressed && position().contains(mb->pos))
+      {
+        if(is_open())
+          close_popup();
+        else
+          open_popup();
+      }
+      return true;
+    }
+  }
+  else if(ev.is<Event::LoseFocus>())
+  {
+    m_pressed = false;
+  }
+  return false;
 }

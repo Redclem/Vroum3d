@@ -1,15 +1,19 @@
-# Current Task: Shared Render Pass Support for `Gui::Base` and `PbrRenderer`
+# Current Task: Scissor Stack, `Base` Popups, `ScrollArea`, and `Dropdown`
 
 ## Goal & Scope
-1. Add `Gui::Base::upload_buffers()` and `Gui::Base::record_draws(Core::CommandBufferRef<> cmd_buf)` in `vroum3d/gui/base.h` and `base.cpp`, refactoring `build_render_buffer()` to reuse them without duplicating draw-recording logic.
-2. Add `bool end_render_pass = true` to `PbrRenderer::render(...)` and `render_internal(...)` in `vroum3d/pbr/pbr_renderer.h` and `pbr_renderer.cpp` so callers can leave the final main screen render pass open (even with Hi-Z enabled on frame 0 or subsequent frames), record `gui.record_draws(cmd_buf)`, and call `cmd_buf.end_rendering(inst, true)`.
-3. Build all targets (`cmake --build build -j`) with zero warnings and run `ctest --test-dir build -R gui_elements --output-on-failure`.
+1. Add scissor stack (`push_scissor`, `pop_scissor`, `current_scissor`) and per-command `std::optional<Rect> scissor` to `RenderCommands` (`common.h`), and apply `vkCmdSetScissor` per command in `Base::build_render_buffer()` (`base.cpp`).
+2. Add popup overlay support (`m_popup_elem`, `m_popup_owner`, `set_popup_elem`, `close_popup`) to `Base` (`base.h`, `base.cpp`), plus scroll-event bubbling to ancestors in `Base::handle_event`.
+3. Implement `ScrollArea` (`element.h`, `element.cpp`) wrapping an arbitrary `Element*` with clipped rendering/hit-testing, mouse wheel scrolling, and draggable scrollbar thumb.
+4. Implement `Dropdown` (`element.h`, `element.cpp`) using `Base` popup + `ScrollArea` with surrounding-space awareness (opening downward or upward).
+5. Add `examples/gui_dropdown.cpp` (with `Dropdown` + `ScrollArea` keybinding list) and unit tests in `tests/gui_elements.cpp`.
 
 ## Plan / Checklist
-- [x] Add `upload_buffers()` and `record_draws()` to `Gui::Base` (`base.h`, `base.cpp`)
-- [x] Add `bool end_render_pass = true` to `PbrRenderer` (`pbr_renderer.h`, `pbr_renderer.cpp`)
-- [x] Build and verify with `cmake --build build -j` and `ctest`
+- [x] Add scissor stack to `common.h` and `vkCmdSetScissor` per command in `base.cpp`
+- [x] Add popup overlay & scroll bubbling to `base.h` & `base.cpp`
+- [x] Implement `ScrollArea` and `Dropdown` in `element.h` & `element.cpp`
+- [x] Add `examples/gui_dropdown.cpp` and unit tests in `tests/gui_elements.cpp`
+- [x] Build with `cmake --build build` and run `ctest --test-dir build -R gui_elements --output-on-failure`
 
 ## Verification Status
-- `vroum3d`, all GUI examples, `pbr_scene`, `pbr_animation`, and test targets compiled with 0 warnings (pre-existing `examples/pbr_player.cpp` failed `-Werror=unused-but-set-variable` on `npc_id`, untouched).
-- `ctest --test-dir /home/redclem/devl/Vroum3d/build -R "gui_elements|pbr_scene|pbr_animation" --output-on-failure`: 3/3 passed.
+- `cmake --build build --target gui_dropdown test_gui_elements -j` succeeded with 0 warnings.
+- `ctest --test-dir build -R gui_elements --output-on-failure`: passed (1/1).

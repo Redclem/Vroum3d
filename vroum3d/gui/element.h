@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <list>
 #include <vector>
@@ -88,22 +89,27 @@ private:
 
   Math::vec2 m_text_orig;
   Math::vec4 m_color = {0.0f, 0.0f, 0.0f, 1.0f};
+  px_t m_padding = c_default_padding;
 
 protected:
   std::size_t m_n_glyphs = 0;
   std::size_t m_max_glyphs = 0;
 
 public:
+  static constexpr px_t c_default_padding = 4.0f;
+
   /** Init label with fixed text. Max glyph count is glyph count in passed test
    */
   template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
-  Label(Base* base, T &&text) : Element::Element(base), m_text(std::forward<T>(text)), m_font(base->default_font()), m_max_glyphs(m_font->glyphs.glyph_count(text))
+  Label(Base* base, T &&text, px_t padding = c_default_padding) :
+    Element::Element(base), m_text(std::forward<T>(text)), m_font(base->default_font()), m_padding(padding), m_max_glyphs(m_font->glyphs.glyph_count(text))
   {}
 
   /** Init label with max glyph count and optional text */
   template<typename T = const char*>
-  Label(Base* base, std::uint32_t max_glyphs, T &&text = "") :
-    Element::Element(base), m_text(std::forward<T>(text)), m_font(base->default_font()), m_n_glyphs(m_font->glyphs.glyph_count(m_text)), m_max_glyphs(max_glyphs)
+  Label(Base* base, std::uint32_t max_glyphs, T &&text = "", px_t padding = c_default_padding) :
+    Element::Element(base), m_text(std::forward<T>(text)), m_font(base->default_font()), m_padding(padding),
+    m_n_glyphs(m_font->glyphs.glyph_count(m_text)), m_max_glyphs(max_glyphs)
   {}
 
   template<typename Text>
@@ -116,6 +122,14 @@ public:
   const Math::vec4 &color() const { return m_color; }
 
   void set_color(const Math::vec4 &c) { m_color = c; }
+
+  px_t padding() const { return m_padding; }
+
+  void set_padding(px_t p)
+  {
+    m_padding = p;
+    on_layout_change();
+  }
 
   virtual VkDeviceSize buffer_size() const override { return text_byte_size(m_max_glyphs); }
 
@@ -820,6 +834,167 @@ private:
   Math::vec4 m_bg_color = {0.12f, 0.12f, 0.12f, 1.0f};
   Math::vec4 m_text_color = {1.0f, 1.0f, 1.0f, 1.0f};
   std::vector<LineLayout> m_lines;
+};
+
+/** Framed scrollable container clipping arbitrary child content with a scissor rect and scrollbar. */
+class ScrollArea : public Frame {
+public:
+  ScrollArea(Base* base, Element* content = nullptr, px_t border = 2, px_t margin = 0, px_t content_margin = 0);
+
+  static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + 3 * sizeof(RectRenderData);
+
+  virtual VkDeviceSize buffer_size() const override { return c_buffer_size; }
+
+  virtual void init() override;
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+  virtual Element* hit_test(Point p) override;
+  virtual bool is_or_contains(const Element* target) const override;
+
+  virtual bool is_interactive() const override { return true; }
+
+  virtual bool on_event(const Event &ev) override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
+
+  Element* content() const { return m_content; }
+
+  void set_content(Element* content);
+
+  px_t scroll_offset() const { return m_scroll_offset; }
+
+  void set_scroll_offset(px_t offset);
+
+  px_t max_scroll() const;
+
+  bool needs_scrollbar() const;
+
+  px_t scroll_step() const { return m_scroll_step; }
+
+  void set_scroll_step(px_t step) { m_scroll_step = step; }
+
+  px_t scrollbar_width() const { return m_scrollbar_width; }
+
+  void set_scrollbar_width(px_t w)
+  {
+    m_scrollbar_width = w;
+    on_layout_change();
+  }
+
+  px_t content_margin() const { return m_content_margin; }
+
+  void set_content_margin(px_t m)
+  {
+    m_content_margin = m;
+    on_layout_change();
+  }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &track_color() const { return m_track_color; }
+
+  void set_track_color(const Math::vec4 &c) { m_track_color = c; }
+
+  const Math::vec4 &thumb_color() const { return m_thumb_color; }
+
+  void set_thumb_color(const Math::vec4 &c) { m_thumb_color = c; }
+
+private:
+  Rect content_rect() const;
+  Rect scrollbar_rect() const;
+  Rect thumb_rect() const;
+
+  Element* m_content = nullptr;
+  px_t m_scroll_offset = 0.0f;
+  px_t m_scroll_step = 24.0f;
+  px_t m_scrollbar_width = 8.0f;
+  px_t m_content_margin = 0.0f;
+  px_t m_content_height = 0.0f;
+  bool m_dragging_thumb = false;
+  px_t m_drag_start_y = 0.0f;
+  px_t m_drag_start_offset = 0.0f;
+  Math::vec4 m_bg_color = {0.14f, 0.14f, 0.14f, 1.0f};
+  Math::vec4 m_track_color = {0.08f, 0.08f, 0.08f, 1.0f};
+  Math::vec4 m_thumb_color = {0.55f, 0.55f, 0.55f, 1.0f};
+};
+
+/** Framed dropdown selector with scrollable popup list and surrounding-space awareness. */
+class Dropdown : public Frame {
+public:
+  Dropdown(Base* base, std::uint32_t max_glyphs = 64, px_t border = 2, px_t margin = 0);
+
+  static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + 2 * sizeof(RectRenderData);
+
+  virtual VkDeviceSize buffer_size() const override { return c_buffer_size; }
+
+  virtual void init() override;
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+  virtual bool is_or_contains(const Element* target) const override;
+
+  virtual bool is_interactive() const override { return true; }
+
+  virtual bool on_event(const Event &ev) override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
+
+  void add_item(const std::string &text);
+  void select(std::size_t index);
+
+  std::size_t item_count() const { return m_items.size(); }
+
+  std::size_t selected_index() const { return m_selected_index; }
+
+  const std::string &selected_text() const;
+
+  px_t max_popup_height() const { return m_max_popup_height; }
+
+  void set_max_popup_height(px_t h) { m_max_popup_height = h; }
+
+  const Math::vec4 &bg_color() const { return m_bg_color; }
+
+  void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
+
+  const Math::vec4 &text_color() const { return m_label.color(); }
+
+  void set_text_color(const Math::vec4 &c);
+
+  const Math::vec4 &item_bg_color() const { return m_item_bg_color; }
+
+  void set_item_bg_color(const Math::vec4 &c);
+
+  void set_on_select(std::function<void(std::size_t, const std::string &)> cb) { m_on_select = std::move(cb); }
+
+  void open_popup();
+  void close_popup();
+  bool is_open() const;
+
+private:
+  Label m_label;
+  Grid m_popup_grid;
+  ScrollArea m_popup_scroll;
+  std::vector<std::string> m_items;
+  std::deque<Button> m_item_buttons;
+  std::size_t m_selected_index = 0;
+  px_t m_max_popup_height = 160.0f;
+  bool m_pressed = false;
+  Math::vec4 m_bg_color = {0.22f, 0.22f, 0.22f, 1.0f};
+  Math::vec4 m_item_bg_color = {0.18f, 0.18f, 0.18f, 1.0f};
+  std::function<void(std::size_t, const std::string &)> m_on_select;
 };
 
 } // namespace Vroum3d::Gui

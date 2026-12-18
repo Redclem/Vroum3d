@@ -8,7 +8,9 @@
 #include "element.h"
 
 #include <SDL3/SDL_keyboard.h>
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -238,15 +240,27 @@ void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
 
   pc.twice_inv_size = twice_inv_size;
 
+  auto to_vk_scissor = [&](const std::optional<Rect> &r) -> VkRect2D {
+    if(!r)
+      return scissor;
+    std::int32_t x0 = std::clamp(std::int32_t(std::floor(r->x)), 0, std::int32_t(scissor.extent.width));
+    std::int32_t y0 = std::clamp(std::int32_t(std::floor(r->y)), 0, std::int32_t(scissor.extent.height));
+    std::int32_t x1 = std::clamp(std::int32_t(std::ceil(r->x + r->w)), x0, std::int32_t(scissor.extent.width));
+    std::int32_t y1 = std::clamp(std::int32_t(std::ceil(r->y + r->h)), y0, std::int32_t(scissor.extent.height));
+    return {{x0, y0}, {std::uint32_t(x1 - x0), std::uint32_t(y1 - y0)}};
+  };
+
   auto draw_layer_commands = [&](const RenderCommands &rc) {
     if(rc.fills.size())
     {
       cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fill_pipe.pipeline());
       cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
-      cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
 
       for(auto cmd: rc.fills)
       {
+        VkRect2D cmd_scissor = to_vk_scissor(cmd.scissor);
+        cmd_buf.cmd(vkCmdSetScissor, 0, 1, &cmd_scissor);
+
         pc.color = cmd.color;
         cmd_buf.cmd(vkCmdPushConstants, m_fill_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, uint32_t(sizeof(pc)), &pc);
 
@@ -264,10 +278,12 @@ void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
       cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_textured_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
 
       cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
-      cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
 
       for(auto cmd: rc.textures)
       {
+        VkRect2D cmd_scissor = to_vk_scissor(cmd.scissor);
+        cmd_buf.cmd(vkCmdSetScissor, 0, 1, &cmd_scissor);
+
         pc.texture_index = cmd.texture_id;
         cmd_buf.cmd(vkCmdPushConstants, m_textured_pipe.layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, uint32_t(sizeof(pc)), &pc);
 
@@ -283,10 +299,12 @@ void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
       cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_text_pipe.layout(), 0, 1, &m_tex_des_set, 0, nullptr);
 
       cmd_buf.cmd(vkCmdSetViewport, 0, 1, &vp);
-      cmd_buf.cmd(vkCmdSetScissor, 0, 1, &scissor);
 
       for(auto cmd: rc.texts)
       {
+        VkRect2D cmd_scissor = to_vk_scissor(cmd.scissor);
+        cmd_buf.cmd(vkCmdSetScissor, 0, 1, &cmd_scissor);
+
         cmd.vertex_buffer_ofs += buffer_ofs;
         cmd.index_buffer_ofs += buffer_ofs;
         pc.color = cmd.color;
@@ -309,6 +327,16 @@ void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
     m_render_commands.clear();
     layer.root->record_render_commands(m_render_commands);
     if(has_highlight && layer.root->is_or_contains(m_hovered_elem))
+      Element::rect_render(m_render_commands, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
+
+    draw_layer_commands(m_render_commands);
+  }
+
+  if(m_popup_elem && m_popup_elem->visible())
+  {
+    m_render_commands.clear();
+    m_popup_elem->record_render_commands(m_render_commands);
+    if(has_highlight && m_popup_elem->is_or_contains(m_hovered_elem))
       Element::rect_render(m_render_commands, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
 
     draw_layer_commands(m_render_commands);
@@ -377,18 +405,37 @@ void Base::on_element_hidden(const Element* elem)
     m_active_elem = nullptr;
   if(m_text_focus_elem && elem->is_or_contains(m_text_focus_elem))
     clear_text_focus();
+  if(m_popup_elem && elem->is_or_contains(m_popup_elem))
+    close_popup();
+}
+
+void Base::set_popup_elem(Element* elem, Element* owner)
+{
+  if(m_popup_elem == elem && m_popup_owner == owner)
+    return;
+  Element* prev_popup = m_popup_elem;
+  m_popup_elem = elem;
+  m_popup_owner = owner;
+  if(prev_popup)
+    on_element_hidden(prev_popup);
 }
 
 void Base::update_hovered_element(Point pos)
 {
   Element* hit = nullptr;
-  for(auto it = m_layers.rbegin(); it != m_layers.rend(); ++it)
+  if(m_popup_elem && m_popup_elem->visible())
+    hit = m_popup_elem->hit_test(pos);
+
+  if(!hit)
   {
-    if(!it->root || !it->root->visible())
-      continue;
-    hit = it->root->hit_test(pos);
-    if(hit || it->blocks_input)
-      break;
+    for(auto it = m_layers.rbegin(); it != m_layers.rend(); ++it)
+    {
+      if(!it->root || !it->root->visible())
+        continue;
+      hit = it->root->hit_test(pos);
+      if(hit || it->blocks_input)
+        break;
+    }
   }
 
   if(hit == m_hovered_elem)
@@ -441,7 +488,18 @@ bool Base::handle_event(const SDL_Event &ev)
   case SDL_EVENT_MOUSE_BUTTON_DOWN:
     {
       Point pos{ev.button.x, ev.button.y};
-      update_hovered_element(pos);
+      if(m_popup_elem && m_popup_elem->visible() && !m_popup_elem->hit_test(pos))
+      {
+        Element* prev_owner = m_popup_owner;
+        close_popup();
+        update_hovered_element(pos);
+        if(m_hovered_elem == prev_owner)
+          return true;
+      }
+      else
+      {
+        update_hovered_element(pos);
+      }
       m_active_elem = m_hovered_elem;
       set_text_focus((m_hovered_elem && m_hovered_elem->wants_text_input()) ? m_hovered_elem : nullptr);
       if(m_active_elem)
@@ -465,8 +523,12 @@ bool Base::handle_event(const SDL_Event &ev)
     {
       Point pos{ev.wheel.mouse_x, ev.wheel.mouse_y};
       update_hovered_element(pos);
-      if(m_hovered_elem)
-        return m_hovered_elem->on_event(Event{Event::Scroll{pos, {ev.wheel.x, ev.wheel.y}}});
+      Event scroll_ev{Event::Scroll{pos, {ev.wheel.x, ev.wheel.y}}};
+      for(Element* e = m_hovered_elem; e; e = e->parent_element())
+      {
+        if(e->on_event(scroll_ev))
+          return true;
+      }
       return false;
     }
 
