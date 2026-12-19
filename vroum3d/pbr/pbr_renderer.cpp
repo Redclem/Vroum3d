@@ -40,7 +40,7 @@ void extract_frustum_planes_reverse_z(const mat4 &m, vec4 planes[6])
 PbrRenderer::PbrRenderer(DisplayInstance &instance, PipelineResource &pr) :
   m_instance(&instance), m_pipe_res(&pr), m_opaque_pipe(pr), m_blend_pipe(pr), m_cull_pipe(pr, Compute::PipelineInformation(pr, "cluster_cull.comp.spv")),
   m_hiz_pipe(pr, Compute::PipelineInformation(pr, "hiz_reduce.comp.spv")),
-  m_skin_morph_pipe(pr, Compute::PipelineInformation(pr, "skin_morph.comp.spv")), m_shadow_pipe(pr), m_shadow_pipe_alpha(pr), m_light_buf(instance),
+  m_skin_morph_pipe(pr, Compute::PipelineInformation(pr, "skin_morph.comp.spv")), m_shadow_pipe(pr), m_shadow_pipe_alpha(pr),
   m_dummy_ssbo(instance), m_dummy_image(instance), m_hiz_image(instance), m_frames{FrameData(instance), FrameData(instance)}
 {
   m_lights = ShadowMapManager::default_lights();
@@ -119,11 +119,8 @@ void PbrRenderer::init(uint32_t max_instances, uint32_t max_cluster_pairs, uint3
   create_shared_descriptor_pool();
 
   const VkDeviceSize light_buf_size = sizeof(uint32_t) + sizeof(vec3) + std::max(1u, max_lights) * sizeof(GltfPipeline::Light);
-  m_light_buf.create_buffer(light_buf_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
   m_dummy_ssbo.create_buffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-
-  set_lights(m_lights, m_ambient);
 
   const VkDeviceSize inst_size = std::max(1u, max_instances) * sizeof(GltfPipeline::InstanceData);
   const VkDeviceSize deform_task_size = 4096 * sizeof(DeformTask);
@@ -135,6 +132,7 @@ void PbrRenderer::init(uint32_t max_instances, uint32_t max_cluster_pairs, uint3
   {
     f.uniform_buf.create_buffer(sizeof(GltfPipeline::Uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    f.light_buf.create_buffer(light_buf_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.instance_buf.create_buffer(inst_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     f.deform_task_buf.create_buffer(deform_task_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -151,9 +149,11 @@ void PbrRenderer::init(uint32_t max_instances, uint32_t max_cluster_pairs, uint3
     using namespace UpdateDescriptorSet;
     update_descriptor_sets(
       m_instance->device(),
-      WriteBuffers<>({f.shadow_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_light_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.shadow_alpha_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_light_buf.buffer(), 0, VK_WHOLE_SIZE}}));
+      WriteBuffers<>({f.shadow_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.light_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({f.shadow_alpha_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.light_buf.buffer(), 0, VK_WHOLE_SIZE}}));
   }
+
+  set_lights(m_lights, m_ambient);
 
   m_shadow_mgr.create_samplers(m_instance->device());
   m_shadows_bound = false;
@@ -278,7 +278,7 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
     update_descriptor_sets(
       m_instance->device(),
       WriteBuffers<>({af.pbr_set0, 0, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{f.uniform_buf.buffer(), 0, sizeof(GltfPipeline::Uniform)}}),
-      WriteBuffers<>({af.pbr_set0, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_light_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.pbr_set0, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.light_buf.buffer(), 0, VK_WHOLE_SIZE}}),
       WriteImages<>({af.pbr_set0, 2, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{shadow_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
       WriteImages<>({af.pbr_set0, 3, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, smap_infos),
       WriteBuffers<>({af.pbr_set0, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.visible_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
@@ -357,7 +357,6 @@ void PbrRenderer::destroy()
   m_dummy_image.destroy();
 
   m_dummy_ssbo.destroy();
-  m_light_buf.destroy();
   m_initialized = false;
 }
 
@@ -366,15 +365,17 @@ void PbrRenderer::set_lights(const std::vector<GltfPipeline::Light> &lights, con
   m_lights = lights;
   m_ambient = ambient;
 
-  if(!m_light_buf.buffer())
-    return;
-
-  auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_light_buf.map());
   const uint32_t n = std::min(uint32_t(m_lights.size()), m_max_lights);
-  ls->n_lights = n;
-  ls->ambient = m_ambient;
-  for(uint32_t i = 0; i < n; ++i) ls->lights[i] = m_lights[i];
-  m_light_buf.flush_unmap();
+  for(auto &f: m_frames)
+  {
+    if(!f.light_buf.buffer())
+      continue;
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(f.light_buf.map());
+    ls->n_lights = n;
+    ls->ambient = m_ambient;
+    for(uint32_t i = 0; i < n; ++i) ls->lights[i] = m_lights[i];
+    f.light_buf.flush_unmap();
+  }
 }
 
 AABB PbrRenderer::compute_scene_aabb(const PbrScene &scene) const
@@ -425,10 +426,11 @@ void PbrRenderer::bake_static_shadows(PbrScene &scene)
   AABB scene_aabb = compute_scene_aabb(scene);
 
   m_shadow_mgr.lights = m_lights;
+  for(auto &f_item: m_frames)
   {
-    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_light_buf.map());
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(f_item.light_buf.map());
     m_shadow_mgr.setup_lights(ls, scene_aabb, m_ambient);
-    m_light_buf.flush_unmap();
+    f_item.light_buf.flush_unmap();
   }
 
   m_shadow_mgr.prepare_shadowmaps(*m_instance);
@@ -466,12 +468,6 @@ void PbrRenderer::render_dynamic_shadows(CommandBufferRef<> cmd_buf, PbrScene &s
   AABB scene_aabb = compute_scene_aabb(scene);
 
   m_shadow_mgr.lights = m_lights;
-  {
-    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_light_buf.map());
-    m_shadow_mgr.setup_lights(ls, scene_aabb, m_ambient);
-    m_light_buf.flush_unmap();
-  }
-
   if(!m_shadows_bound)
   {
     m_shadow_mgr.prepare_shadowmaps(*m_instance);
@@ -480,6 +476,13 @@ void PbrRenderer::render_dynamic_shadows(CommandBufferRef<> cmd_buf, PbrScene &s
 
   const uint32_t frame_idx = m_instance->next_frame();
   auto &f = m_frames[frame_idx];
+
+  {
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(f.light_buf.map());
+    m_shadow_mgr.setup_lights(ls, scene_aabb, m_ambient);
+    f.light_buf.flush_unmap();
+  }
+
   prepare_dynamic_instances(cmd_buf, scene, frame_idx);
 
   const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);

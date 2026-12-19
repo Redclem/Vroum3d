@@ -114,12 +114,14 @@ private:
   struct FrameData
   {
     FrameData(Core::Allocator &alloc) :
-      uniform_buf(alloc), instance_buf(alloc), deform_task_buf(alloc), joint_matrix_buf(alloc), active_morph_buf(alloc), deformed_vertex_buf(alloc)
+      uniform_buf(alloc), light_buf(alloc), instance_buf(alloc), deform_task_buf(alloc), joint_matrix_buf(alloc), active_morph_buf(alloc),
+      deformed_vertex_buf(alloc)
     {}
 
     void destroy()
     {
       uniform_buf.destroy();
+      light_buf.destroy();
       instance_buf.destroy();
       deform_task_buf.destroy();
       joint_matrix_buf.destroy();
@@ -132,6 +134,7 @@ private:
     }
 
     Core::Buffer uniform_buf;
+    Core::Buffer light_buf;
     Core::Buffer instance_buf;
     Core::Buffer deform_task_buf;
     Core::Buffer joint_matrix_buf;
@@ -245,7 +248,6 @@ private:
   uint32_t m_max_lights = 0;
   CullConfig m_cull_config;
 
-  Core::Buffer m_light_buf;
   Core::Buffer m_dummy_ssbo;
 
   Core::ImageAndView m_dummy_image;
