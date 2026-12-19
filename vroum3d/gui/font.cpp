@@ -136,16 +136,49 @@ Rect Vroum3d::Gui::Font::GlyphAtlas::compute_text_size(std::string_view str) con
   return {xmin, ymin, xmax - xmin, ymax - ymin};
 }
 
-std::size_t Vroum3d::Gui::Font::GlyphAtlas::glyph_count(std::string_view str) const
+std::size_t Vroum3d::Gui::Font::glyph_count(const GlyphAtlas* atlas, std::string_view str)
 {
   std::size_t res(0);
 
-  auto fun = [&](char32_t out) {
-    if(auto iter = find(out); iter != end())
-      res++;
-  };
-
-  iterate_unicode_points(str, fun);
+  if(atlas)
+  {
+    auto fun = [&](char32_t out) {
+      if(atlas->find(out) != atlas->end())
+        res++;
+    };
+    GlyphAtlas::iterate_unicode_points(str, fun);
+  }
+  else
+  {
+    auto pr = pack_ranges(1.0f, nullptr);
+    auto fun = [&](char32_t out) {
+      for(const auto &range: pr)
+      {
+        if(range.array_of_unicode_codepoints)
+        {
+          for(int j = 0; j < range.num_chars; ++j)
+          {
+            if(char32_t(range.array_of_unicode_codepoints[j]) == out)
+            {
+              res++;
+              return;
+            }
+          }
+        }
+        else if(out >= char32_t(range.first_unicode_codepoint_in_range) && out < char32_t(range.first_unicode_codepoint_in_range + range.num_chars))
+        {
+          res++;
+          return;
+        }
+      }
+    };
+    GlyphAtlas::iterate_unicode_points(str, fun);
+  }
 
   return res;
+}
+
+std::size_t Vroum3d::Gui::Font::GlyphAtlas::glyph_count(std::string_view str) const
+{
+  return Font::glyph_count(this, str);
 }

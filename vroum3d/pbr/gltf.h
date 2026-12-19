@@ -417,28 +417,74 @@ private:
 template<typename OutType, typename PostConvert>
 void GltfLoader::load_attribute(const tg3_model* mdl, const tg3_accessor* acc, char* out, std::size_t out_stride, PostConvert &&postconv)
 {
-  auto &buffer_view = mdl->buffer_views[acc->buffer_view];
-  auto &buffer = mdl->buffers[buffer_view.buffer];
-
   auto n_comp = tg3_num_components(acc->type);
   auto comp_size = tg3_component_size(acc->component_type);
   auto elem_size = comp_size * n_comp;
-
-  const char* iter = reinterpret_cast<const char*>(buffer.data.data) + buffer_view.byte_offset + acc->byte_offset;
-  auto stride = buffer_view.byte_stride;
-  if(stride == 0)
-    stride = elem_size;
-
-  const char* end = iter + acc->count * stride;
 
   if(!out_stride)
     out_stride = sizeof(OutType) * n_comp;
 
   auto cvrt = [&](auto fun) {
-    for(; iter < end; iter += stride, out += out_stride)
+    if(acc->buffer_view >= 0)
     {
-      const char* comp_ptr = iter;
-      for(uint32_t comp(0); comp != static_cast<uint32_t>(n_comp); ++comp, comp_ptr += comp_size) postconv(out, comp, fun(comp_ptr));
+      auto &buffer_view = mdl->buffer_views[acc->buffer_view];
+      auto &buffer = mdl->buffers[buffer_view.buffer];
+      const char* iter = reinterpret_cast<const char*>(buffer.data.data) + buffer_view.byte_offset + acc->byte_offset;
+      auto stride = buffer_view.byte_stride;
+      if(stride == 0)
+        stride = elem_size;
+
+      const char* end = iter + acc->count * stride;
+      char* dst = out;
+      for(; iter < end; iter += stride, dst += out_stride)
+      {
+        const char* comp_ptr = iter;
+        for(uint32_t comp(0); comp != static_cast<uint32_t>(n_comp); ++comp, comp_ptr += comp_size) postconv(dst, comp, fun(comp_ptr));
+      }
+    }
+    else
+    {
+      char* dst = out;
+      for(uint64_t i = 0; i < acc->count; ++i, dst += out_stride)
+      {
+        for(uint32_t comp(0); comp != static_cast<uint32_t>(n_comp); ++comp) postconv(dst, comp, OutType(0));
+      }
+    }
+
+    if(acc->sparse.is_sparse && acc->sparse.count > 0)
+    {
+      const auto &si = acc->sparse.indices;
+      const auto &sv = acc->sparse.values;
+      if(si.buffer_view < 0 || sv.buffer_view < 0)
+        throw std::runtime_error("Invalid buffer_view in sparse accessor");
+
+      const auto &idx_bv = mdl->buffer_views[si.buffer_view];
+      const auto &idx_buf = mdl->buffers[idx_bv.buffer];
+      const char* idx_base = reinterpret_cast<const char*>(idx_buf.data.data) + idx_bv.byte_offset + si.byte_offset;
+
+      const auto &val_bv = mdl->buffer_views[sv.buffer_view];
+      const auto &val_buf = mdl->buffers[val_bv.buffer];
+      const char* val_base = reinterpret_cast<const char*>(val_buf.data.data) + val_bv.byte_offset + sv.byte_offset;
+
+      auto read_idx = [&](int32_t k) -> uint64_t {
+        switch(si.component_type)
+        {
+        case TG3_COMPONENT_TYPE_UNSIGNED_BYTE: return reinterpret_cast<const uint8_t*>(idx_base)[k];
+        case TG3_COMPONENT_TYPE_UNSIGNED_SHORT: return reinterpret_cast<const uint16_t*>(idx_base)[k];
+        case TG3_COMPONENT_TYPE_UNSIGNED_INT: return reinterpret_cast<const uint32_t*>(idx_base)[k];
+        default: throw std::runtime_error("Unsupported sparse accessor index component type");
+        }
+      };
+
+      for(int32_t k = 0; k < acc->sparse.count; ++k)
+      {
+        const uint64_t dst_idx = read_idx(k);
+        if(dst_idx >= acc->count)
+          continue;
+        char* dst = out + dst_idx * out_stride;
+        const char* comp_ptr = val_base + std::size_t(k) * elem_size;
+        for(uint32_t comp(0); comp != static_cast<uint32_t>(n_comp); ++comp, comp_ptr += comp_size) postconv(dst, comp, fun(comp_ptr));
+      }
     }
   };
 

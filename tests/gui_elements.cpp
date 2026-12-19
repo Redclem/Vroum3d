@@ -260,6 +260,11 @@ int main(int, char*[])
   prop_grid.set_col_weight(1, 1.0f);
   check(framed.position().w > 70.0f);
 
+  // Font::glyph_count with nullptr atlas uses pack_ranges
+  check(Font::glyph_count(nullptr, "Hello!") == 6);
+  check(Font::glyph_count(nullptr, "A\nB") == 2); // '\n' is outside pack_ranges
+  Label null_font_lbl(nullptr, "Test");
+  check(null_font_lbl.buffer_size() == Element::text_byte_size(4));
 
   return 0;
 }

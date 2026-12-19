@@ -139,5 +139,56 @@ int main(int, char*[])
     }
   }
 
+  // 6. Sparse accessor decoding (both buffer_view == -1 and dense base + sparse overrides)
+  {
+    uint16_t sp_indices[2] = {1, 3};
+    vec3 sp_vals[2] = {{1.0f, 2.0f, 3.0f}, {-1.0f, 0.5f, 4.0f}};
+    vec3 base_vals[4] = {{10.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}};
+
+    tg3_buffer bufs[3]{};
+    bufs[0].data.data = reinterpret_cast<const uint8_t*>(sp_indices);
+    bufs[0].data.count = sizeof(sp_indices);
+    bufs[1].data.data = reinterpret_cast<const uint8_t*>(sp_vals);
+    bufs[1].data.count = sizeof(sp_vals);
+    bufs[2].data.data = reinterpret_cast<const uint8_t*>(base_vals);
+    bufs[2].data.count = sizeof(base_vals);
+
+    tg3_buffer_view bvs[3]{};
+    bvs[0].buffer = 0;
+    bvs[0].byte_length = sizeof(sp_indices);
+    bvs[1].buffer = 1;
+    bvs[1].byte_length = sizeof(sp_vals);
+    bvs[2].buffer = 2;
+    bvs[2].byte_length = sizeof(base_vals);
+
+    tg3_model mdl{};
+    mdl.buffers = bufs;
+    mdl.buffers_count = 3;
+    mdl.buffer_views = bvs;
+    mdl.buffer_views_count = 3;
+
+    tg3_accessor acc{};
+    acc.buffer_view = -1;
+    acc.component_type = TG3_COMPONENT_TYPE_FLOAT;
+    acc.count = 4;
+    acc.type = TG3_TYPE_VEC3;
+    acc.sparse.is_sparse = 1;
+    acc.sparse.count = 2;
+    acc.sparse.indices = {0, 0, TG3_COMPONENT_TYPE_UNSIGNED_SHORT, {}};
+    acc.sparse.values = {1, 0, {}};
+
+    std::vector<vec3> out(4, vec3(99.0f));
+    GltfLoader::load_attribute<float>(&mdl, &acc, reinterpret_cast<char*>(out.data()), sizeof(vec3));
+    check(approx(out[0].x, 0.0f) && approx(out[0].y, 0.0f) && approx(out[0].z, 0.0f));
+    check(approx(out[1].x, 1.0f) && approx(out[1].y, 2.0f) && approx(out[1].z, 3.0f));
+    check(approx(out[2].x, 0.0f) && approx(out[2].y, 0.0f) && approx(out[2].z, 0.0f));
+    check(approx(out[3].x, -1.0f) && approx(out[3].y, 0.5f) && approx(out[3].z, 4.0f));
+
+    // Also verify dense base buffer_view + sparse overrides
+    acc.buffer_view = 2;
+    GltfLoader::load_attribute<float>(&mdl, &acc, reinterpret_cast<char*>(out.data()), sizeof(vec3));
+    check(approx(out[0].x, 10.0f) && approx(out[1].x, 1.0f) && approx(out[2].x, 10.0f) && approx(out[3].x, -1.0f));
+  }
+
   return 0;
 }

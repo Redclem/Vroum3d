@@ -63,9 +63,7 @@ class Image : public Element {
   Math::vec2 m_texture_offset, m_texture_extent;
 
   struct RenderData
-  {
-    std::array<TexturedPoint, 4> points;
-  };
+  { std::array<TexturedPoint, 4> points; };
 
   Base::texture_ptr_t m_texture;
 
@@ -102,14 +100,15 @@ public:
    */
   template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
   Label(Base* base, T &&text, px_t padding = c_default_padding) :
-    Element::Element(base), m_text(std::forward<T>(text)), m_font(base->default_font()), m_padding(padding), m_max_glyphs(m_font->glyphs.glyph_count(text))
+    Element::Element(base), m_text(std::forward<T>(text)), m_font(base ? base->default_font() : nullptr), m_padding(padding),
+    m_max_glyphs(Font::glyph_count(m_font ? &m_font->glyphs : nullptr, m_text))
   {}
 
   /** Init label with max glyph count and optional text */
   template<typename T = const char*>
   Label(Base* base, std::uint32_t max_glyphs, T &&text = "", px_t padding = c_default_padding) :
-    Element::Element(base), m_text(std::forward<T>(text)), m_font(base->default_font()), m_padding(padding),
-    m_n_glyphs(m_font->glyphs.glyph_count(m_text)), m_max_glyphs(max_glyphs)
+    Element::Element(base), m_text(std::forward<T>(text)), m_font(base ? base->default_font() : nullptr), m_padding(padding),
+    m_n_glyphs(Font::glyph_count(m_font ? &m_font->glyphs : nullptr, m_text)), m_max_glyphs(max_glyphs)
   {}
 
   template<typename Text>
@@ -253,9 +252,7 @@ public:
 
 private:
   bool min_dimensions_computed() const
-  {
-    return m_grid_elements.empty() || (!m_min_col_width.empty() && m_min_col_width.size() >= m_col_weights.size() && m_min_row_height.size() >= m_row_weights.size());
-  }
+  { return m_grid_elements.empty() || (!m_min_col_width.empty() && m_min_col_width.size() >= m_col_weights.size() && m_min_row_height.size() >= m_row_weights.size()); }
 
   grid_elements_t m_grid_elements;
   std::vector<px_t> m_min_col_width, m_min_row_height;
@@ -296,8 +293,7 @@ public:
   template<typename... FArgs>
   FramedElement(Base* b, Element* contained_elem, FArgs... frame_args) : Frame::Frame(b, std::forward<FArgs>(frame_args)...), m_contained_element(contained_elem)
   {
-    if(m_contained_element)
-      m_contained_element->set_parent_element(this);
+    if(m_contained_element) m_contained_element->set_parent_element(this);
   }
 
   virtual void init() override;
@@ -323,16 +319,12 @@ public:
   template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
   Button(Base* base, T &&text, px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
     Frame(base, border, margin), m_label(base, std::forward<T>(text)), m_bg_color(bg_color)
-  {
-    set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f});
-  }
+  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f}); }
 
   template<typename T = const char*>
   Button(Base* base, std::uint32_t max_glyphs, T &&text = "", px_t border = 2, px_t margin = 0, const Math::vec4 &bg_color = {0.8f, 0.8f, 0.8f, 1.0f}) :
     Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(text)), m_bg_color(bg_color)
-  {
-    set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f});
-  }
+  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.2f}); }
 
   static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + sizeof(RectRenderData);
 
@@ -360,6 +352,7 @@ public:
   void set_text(Text &&t)
   {
     m_label.set_text(std::forward<Text>(t));
+    on_layout_change();
   }
 
   const Math::vec4 &bg_color() const { return m_bg_color; }
@@ -440,9 +433,7 @@ public:
 
   template<typename Text>
   void set_text(Text &&t)
-  {
-    m_label.set_text(std::forward<Text>(t));
-  }
+  { m_label.set_text(std::forward<Text>(t)); }
 
   Label &label() { return m_label; }
 
@@ -557,9 +548,7 @@ public:
 
   template<typename Text>
   void set_text(Text &&t)
-  {
-    m_label.set_text(std::forward<Text>(t));
-  }
+  { m_label.set_text(std::forward<Text>(t)); }
 
   const Math::vec4 &text_color() const { return m_label.color(); }
 
@@ -633,9 +622,7 @@ public:
   TextEntry(Base* base, std::uint32_t max_glyphs = 128, T &&initial_text = "", TextAlign align = TextAlign::Left, px_t border = 2, px_t margin = 0) :
     Frame(base, border, margin), m_text(std::forward<T>(initial_text)), m_font(base ? base->default_font() : nullptr), m_max_glyphs(max_glyphs),
     m_cursor_pos(m_text.size()), m_align(align)
-  {
-    set_highlight_color({1.0f, 1.0f, 1.0f, 0.12f});
-  }
+  { set_highlight_color({1.0f, 1.0f, 1.0f, 0.12f}); }
 
   virtual VkDeviceSize buffer_size() const override { return Frame::c_buffer_size + 2 * sizeof(RectRenderData) + text_byte_size(m_max_glyphs); }
 
@@ -852,6 +839,8 @@ public:
   virtual void record_render_commands(RenderCommands &rc) override;
   virtual Element* hit_test(Point p) override;
   virtual bool is_or_contains(const Element* target) const override;
+
+  virtual std::optional<Rect> child_clip_rect() const override { return content_rect(); }
 
   virtual bool is_interactive() const override { return true; }
 

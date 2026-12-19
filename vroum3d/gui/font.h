@@ -58,6 +58,8 @@ public:
   // Create atlas with entries for glyphs but no image coords (useful to compute text glyph count)
   atlas_glyphs_t create_imageless_atlas();
 
+  static std::size_t glyph_count(const GlyphAtlas* atlas, std::string_view str);
+
 private:
   static constexpr float c_default_font_size = 24.0f;
   static constexpr std::size_t c_n_packed_chars = 0x80 - 0x20 + 0x100 - 0xc0;

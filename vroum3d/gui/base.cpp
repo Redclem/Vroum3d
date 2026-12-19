@@ -7,6 +7,7 @@
 #include "../volk_wrapper.h"
 #include "element.h"
 
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <algorithm>
 #include <array>
@@ -78,9 +79,7 @@ struct TextPipeInfo : public GuiPipelineInfo
 Base::Base(DisplayInstance &inst, PipelineResource &pr) :
   m_instance(&inst), m_pipe_res(&pr), m_device(inst.device()), m_fill_pipe(pr, FillPipeInfo(pr)), m_textured_pipe(pr, TexturedPipeInfo(pr)),
   m_text_pipe(pr, TextPipeInfo(pr))
-{
-  init_command_buffers();
-}
+{ init_command_buffers(); }
 
 void Base::destroy()
 {
@@ -118,8 +117,7 @@ void Base::init()
 {
   for(auto &layer: m_layers)
   {
-    if(layer.root)
-      layer.root->init();
+    if(layer.root) layer.root->init();
   }
 
   /** Gather texture and buffer memory requirements */
@@ -137,19 +135,13 @@ void Base::init()
     elem->set_buffer_offset(m_buffer_size);
 
     VkDeviceSize buf_size = elem->buffer_size();
-    if(buf_size & (c_element_buffer_alignment_mask))
-    {
-      buf_size = (buf_size + c_element_buffer_alignment_mask) & ~c_element_buffer_alignment_mask;
-    }
+    if(buf_size & (c_element_buffer_alignment_mask)) { buf_size = (buf_size + c_element_buffer_alignment_mask) & ~c_element_buffer_alignment_mask; }
     m_buffer_size += buf_size;
   }
 
   m_highlight_buffer_ofs = m_buffer_size;
   VkDeviceSize hl_size = sizeof(Element::RectRenderData);
-  if(hl_size & c_element_buffer_alignment_mask)
-  {
-    hl_size = (hl_size + c_element_buffer_alignment_mask) & ~c_element_buffer_alignment_mask;
-  }
+  if(hl_size & c_element_buffer_alignment_mask) { hl_size = (hl_size + c_element_buffer_alignment_mask) & ~c_element_buffer_alignment_mask; }
   m_buffer_size += hl_size;
 
   buffer_upl_size += m_buffer_size;
@@ -218,8 +210,7 @@ void Base::upload_buffers()
 
   for(auto elem = m_first_element; elem; elem = elem->next_element()) { elem->upload_buffer(data_ptr); }
 
-  if(m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f)
-    Element::rect_write_buffer(data_ptr + m_highlight_buffer_ofs, m_hovered_elem->position());
+  if(m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f) Element::rect_write_buffer(data_ptr + m_highlight_buffer_ofs, m_hovered_elem->position());
 }
 
 void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
@@ -241,8 +232,7 @@ void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
   pc.twice_inv_size = twice_inv_size;
 
   auto to_vk_scissor = [&](const std::optional<Rect> &r) -> VkRect2D {
-    if(!r)
-      return scissor;
+    if(!r) return scissor;
     std::int32_t x0 = std::clamp(std::int32_t(std::floor(r->x)), 0, std::int32_t(scissor.extent.width));
     std::int32_t y0 = std::clamp(std::int32_t(std::floor(r->y)), 0, std::int32_t(scissor.extent.height));
     std::int32_t x1 = std::clamp(std::int32_t(std::ceil(r->x + r->w)), x0, std::int32_t(scissor.extent.width));
@@ -319,15 +309,24 @@ void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
     }
   };
 
+  auto record_highlight = [&](RenderCommands &rc) {
+    std::optional<Rect> clip;
+    for(const Element* p = m_hovered_elem->parent_element(); p; p = p->parent_element())
+    {
+      if(auto cr = p->child_clip_rect()) clip = clip ? RenderCommands::intersect_rects(*clip, *cr) : cr;
+    }
+    if(clip) rc.push_scissor(*clip);
+    Element::rect_render(rc, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
+    if(clip) rc.pop_scissor();
+  };
+
   for(auto &layer: m_layers)
   {
-    if(!layer.root || !layer.root->visible())
-      continue;
+    if(!layer.root || !layer.root->visible()) continue;
 
     m_render_commands.clear();
     layer.root->record_render_commands(m_render_commands);
-    if(has_highlight && layer.root->is_or_contains(m_hovered_elem))
-      Element::rect_render(m_render_commands, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
+    if(has_highlight && layer.root->is_or_contains(m_hovered_elem)) record_highlight(m_render_commands);
 
     draw_layer_commands(m_render_commands);
   }
@@ -336,8 +335,7 @@ void Base::record_draws(Core::CommandBufferRef<> cmd_buf)
   {
     m_render_commands.clear();
     m_popup_elem->record_render_commands(m_render_commands);
-    if(has_highlight && m_popup_elem->is_or_contains(m_hovered_elem))
-      Element::rect_render(m_render_commands, m_highlight_buffer_ofs, m_hovered_elem->highlight_color());
+    if(has_highlight && m_popup_elem->is_or_contains(m_hovered_elem)) record_highlight(m_render_commands);
 
     draw_layer_commands(m_render_commands);
   }
@@ -365,8 +363,7 @@ void Base::build_render_buffer()
 
 void Base::render()
 {
-  if(!instance()->acquire_next_image())
-    return;
+  if(!instance()->acquire_next_image()) return;
 
   build_render_buffer();
 
@@ -375,8 +372,7 @@ void Base::render()
 
 void Base::remove_layer(Element* elem)
 {
-  if(!elem)
-    return;
+  if(!elem) return;
   on_element_hidden(elem);
   std::erase_if(m_layers, [elem](const Layer &l) { return l.root == elem; });
 }
@@ -385,76 +381,61 @@ void Base::clear_layers()
 {
   for(const auto &l: m_layers)
   {
-    if(l.root)
-      on_element_hidden(l.root);
+    if(l.root) on_element_hidden(l.root);
   }
   m_layers.clear();
 }
 
 void Base::on_element_hidden(const Element* elem)
 {
-  if(!elem)
-    return;
+  if(!elem) return;
 
   if(m_hovered_elem && elem->is_or_contains(m_hovered_elem))
   {
     m_hovered_elem->on_event(Event{Event::LoseFocus{}});
     m_hovered_elem = nullptr;
   }
-  if(m_active_elem && elem->is_or_contains(m_active_elem))
-    m_active_elem = nullptr;
-  if(m_text_focus_elem && elem->is_or_contains(m_text_focus_elem))
-    clear_text_focus();
-  if(m_popup_elem && elem->is_or_contains(m_popup_elem))
-    close_popup();
+  if(m_active_elem && elem->is_or_contains(m_active_elem)) m_active_elem = nullptr;
+  if(m_text_focus_elem && elem->is_or_contains(m_text_focus_elem)) clear_text_focus();
+  if(m_popup_elem && elem->is_or_contains(m_popup_elem)) close_popup();
 }
 
 void Base::set_popup_elem(Element* elem, Element* owner)
 {
-  if(m_popup_elem == elem && m_popup_owner == owner)
-    return;
+  if(m_popup_elem == elem && m_popup_owner == owner) return;
   Element* prev_popup = m_popup_elem;
   m_popup_elem = elem;
   m_popup_owner = owner;
-  if(prev_popup)
-    on_element_hidden(prev_popup);
+  if(prev_popup) on_element_hidden(prev_popup);
 }
 
 void Base::update_hovered_element(Point pos)
 {
   Element* hit = nullptr;
-  if(m_popup_elem && m_popup_elem->visible())
-    hit = m_popup_elem->hit_test(pos);
+  if(m_popup_elem && m_popup_elem->visible()) hit = m_popup_elem->hit_test(pos);
 
   if(!hit)
   {
     for(auto it = m_layers.rbegin(); it != m_layers.rend(); ++it)
     {
-      if(!it->root || !it->root->visible())
-        continue;
+      if(!it->root || !it->root->visible()) continue;
       hit = it->root->hit_test(pos);
-      if(hit || it->blocks_input)
-        break;
+      if(hit || it->blocks_input) break;
     }
   }
 
-  if(hit == m_hovered_elem)
-    return;
+  if(hit == m_hovered_elem) return;
 
-  if(m_hovered_elem)
-    m_hovered_elem->on_event(Event{Event::LoseFocus{}});
+  if(m_hovered_elem) m_hovered_elem->on_event(Event{Event::LoseFocus{}});
   m_hovered_elem = hit;
-  if(m_hovered_elem)
-    m_hovered_elem->on_event(Event{Event::AcquireFocus{}});
+  if(m_hovered_elem) m_hovered_elem->on_event(Event{Event::AcquireFocus{}});
 }
 
 void Base::set_text_focus(Element* elem)
 {
-  if(elem == m_text_focus_elem)
-    return;
+  if(elem == m_text_focus_elem) return;
 
-  if(m_text_focus_elem)
-    m_text_focus_elem->on_event(Event{Event::LoseTextFocus{}});
+  if(m_text_focus_elem) m_text_focus_elem->on_event(Event{Event::LoseTextFocus{}});
 
   bool was_active = (m_text_focus_elem != nullptr);
   m_text_focus_elem = elem;
@@ -465,23 +446,23 @@ void Base::set_text_focus(Element* elem)
   else if(was_active && !is_active)
     SDL_StopTextInput(m_instance->window());
 
-  if(m_text_focus_elem)
-    m_text_focus_elem->on_event(Event{Event::AcquireTextFocus{}});
+  if(m_text_focus_elem) m_text_focus_elem->on_event(Event{Event::AcquireTextFocus{}});
 }
 
 bool Base::handle_event(const SDL_Event &ev)
 {
   switch(ev.type)
   {
-  case SDL_EVENT_WINDOW_RESIZED: arrange(); return false;
+  case SDL_EVENT_WINDOW_RESIZED:
+  case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+  case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: arrange(); return false;
 
   case SDL_EVENT_MOUSE_MOTION:
     {
       Point pos{ev.motion.x, ev.motion.y};
       update_hovered_element(pos);
       Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
-      if(target)
-        return target->on_event(Event{Event::MouseMove{pos, {ev.motion.xrel, ev.motion.yrel}}});
+      if(target) return target->on_event(Event{Event::MouseMove{pos, {ev.motion.xrel, ev.motion.yrel}}});
       return false;
     }
 
@@ -493,8 +474,7 @@ bool Base::handle_event(const SDL_Event &ev)
         Element* prev_owner = m_popup_owner;
         close_popup();
         update_hovered_element(pos);
-        if(m_hovered_elem == prev_owner)
-          return true;
+        if(m_hovered_elem == prev_owner) return true;
       }
       else
       {
@@ -502,8 +482,7 @@ bool Base::handle_event(const SDL_Event &ev)
       }
       m_active_elem = m_hovered_elem;
       set_text_focus((m_hovered_elem && m_hovered_elem->wants_text_input()) ? m_hovered_elem : nullptr);
-      if(m_active_elem)
-        return m_active_elem->on_event(Event{Event::MouseButton{pos, ev.button.button, true, ev.button.clicks}});
+      if(m_active_elem) return m_active_elem->on_event(Event{Event::MouseButton{pos, ev.button.button, true, ev.button.clicks}});
       return false;
     }
 
@@ -512,8 +491,7 @@ bool Base::handle_event(const SDL_Event &ev)
       Point pos{ev.button.x, ev.button.y};
       Element* target = m_active_elem ? m_active_elem : m_hovered_elem;
       bool handled = false;
-      if(target)
-        handled = target->on_event(Event{Event::MouseButton{pos, ev.button.button, false, ev.button.clicks}});
+      if(target) handled = target->on_event(Event{Event::MouseButton{pos, ev.button.button, false, ev.button.clicks}});
       m_active_elem = nullptr;
       update_hovered_element(pos);
       return handled;
@@ -526,8 +504,7 @@ bool Base::handle_event(const SDL_Event &ev)
       Event scroll_ev{Event::Scroll{pos, {ev.wheel.x, ev.wheel.y}}};
       for(Element* e = m_hovered_elem; e; e = e->parent_element())
       {
-        if(e->on_event(scroll_ev))
-          return true;
+        if(e->on_event(scroll_ev)) return true;
       }
       return false;
     }
@@ -536,15 +513,13 @@ bool Base::handle_event(const SDL_Event &ev)
   case SDL_EVENT_KEY_UP:
     {
       Element* target = m_text_focus_elem ? m_text_focus_elem : (m_active_elem ? m_active_elem : m_hovered_elem);
-      if(target)
-        return target->on_event(Event{Event::Key{ev.key.key, ev.key.mod, ev.type == SDL_EVENT_KEY_DOWN}});
+      if(target) return target->on_event(Event{Event::Key{ev.key.key, ev.key.mod, ev.type == SDL_EVENT_KEY_DOWN}});
       return false;
     }
 
   case SDL_EVENT_TEXT_INPUT:
     {
-      if(m_text_focus_elem)
-        return m_text_focus_elem->on_event(Event{Event::TextInput{ev.text.text}});
+      if(m_text_focus_elem) return m_text_focus_elem->on_event(Event{Event::TextInput{ev.text.text}});
       return false;
     }
 
@@ -556,8 +531,7 @@ void Base::create_descriptor_set()
 {
   std::uint32_t n_tex(m_textures.size() + m_fonts.size());
 
-  if(n_tex == 0)
-    return;
+  if(n_tex == 0) return;
 
   std::array<VkDescriptorPoolSize, 2> sizes = {{
     {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
@@ -608,8 +582,7 @@ VkDeviceSize Base::load_textures(std::vector<StbiPtr> &textures)
     int channels;
     int w, h;
     StbiPtr p(stbi_load(name.c_str(), &w, &h, &channels, chan));
-    if(!p)
-      throw std::runtime_error(std::format("Could not load texture at path {}", name));
+    if(!p) throw std::runtime_error(std::format("Could not load texture at path {}", name));
 
     textures.emplace_back(std::move(p));
     tex.w = w;

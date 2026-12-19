@@ -86,9 +86,7 @@ public:
 
   // Data required to render a frame
   struct FrameRenderData
-  {
-    std::array<Point, 10> points;
-  };
+  { std::array<Point, 10> points; };
 
   /**
    * Write data for frame rendering
@@ -121,9 +119,7 @@ public:
   static void frame_render(RenderCommands &rc, VkDeviceSize offset, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f}) { rc.fill(offset, 10, color); }
 
   struct RectRenderData
-  {
-    std::array<Point, 4> points;
-  };
+  { std::array<Point, 4> points; };
 
   /**
    * Write data for filled rectangle rendering
@@ -145,9 +141,7 @@ public:
    */
 
   struct GlyphData
-  {
-    TexturedPoint pts[4];
-  };
+  { TexturedPoint pts[4]; };
 
   /**
    * Compute buffer size to reserve to render text
@@ -156,7 +150,9 @@ public:
    * @param str The UTF-8 string to be rendered
    *
    */
-  static VkDeviceSize text_byte_size(const Font::GlyphAtlas &glyphs, std::string_view str) { return text_byte_size(glyphs.glyph_count(str)); }
+  static VkDeviceSize text_byte_size(const Font::GlyphAtlas* glyphs, std::string_view str) { return text_byte_size(Font::glyph_count(glyphs, str)); }
+
+  static VkDeviceSize text_byte_size(const Font::GlyphAtlas &glyphs, std::string_view str) { return text_byte_size(Font::glyph_count(&glyphs, str)); }
 
   /**
    * Compute buffer size to reserve to render text
@@ -166,8 +162,7 @@ public:
    */
   static VkDeviceSize text_byte_size(std::uint32_t n_glyphs)
   {
-    if(n_glyphs == 0)
-      return 0;
+    if(n_glyphs == 0) return 0;
     return n_glyphs * (sizeof(Element::GlyphData) + 5 * sizeof(std::uint16_t)) - sizeof(std::uint16_t);
   }
 
@@ -193,8 +188,7 @@ public:
 
     auto proc_vert = [&](char32_t point) {
       auto iter = glyphs.find(point);
-      if(iter == glyphs.end())
-        return;
+      if(iter == glyphs.end()) return;
 
       const auto &g = iter->second;
 
@@ -214,8 +208,7 @@ public:
 
     for(std::size_t g(0); g != n_glyphs; ++g)
     {
-      if(g)
-        *(index_iter++) = 0xFFFF;
+      if(g) *(index_iter++) = 0xFFFF;
 
       *(index_iter++) = idx++;
       *(index_iter++) = idx++;
@@ -237,8 +230,7 @@ public:
    */
   static void text_render(RenderCommands &rc, VkDeviceSize offset, std::size_t n_glyphs, std::uint32_t set_index, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f})
   {
-    if(n_glyphs)
-      rc.text(offset, offset + n_glyphs * sizeof(GlyphData), n_glyphs * 5 - 1, set_index, color);
+    if(n_glyphs) rc.text(offset, offset + n_glyphs * sizeof(GlyphData), n_glyphs * 5 - 1, set_index, color);
   }
 
   void set_parent_element(Element* elem) { m_parent_element = elem; }
@@ -248,8 +240,7 @@ public:
   /** Call when size of element is changed or should be reevaluated (typically if child size changes) */
   virtual void on_layout_change()
   {
-    if(m_parent_element)
-      m_parent_element->on_layout_change();
+    if(m_parent_element) m_parent_element->on_layout_change();
   }
 
   const Math::vec4 &highlight_color() const { return m_highlight_color; }
@@ -263,6 +254,8 @@ public:
   virtual Element* hit_test(Point p) { return (m_visible && is_interactive() && m_position.contains(p)) ? this : nullptr; }
 
   virtual bool is_or_contains(const Element* target) const { return this == target; }
+
+  virtual std::optional<Rect> child_clip_rect() const { return std::nullopt; }
 
   virtual bool on_event(const Event &) { return false; }
 
@@ -322,7 +315,7 @@ private:
   };
 
   std::vector<Layer> m_layers;
-  Element *m_first_element = nullptr;
+  Element* m_first_element = nullptr;
   Element *m_hovered_elem = nullptr, *m_active_elem = nullptr, *m_text_focus_elem = nullptr;
   Element *m_popup_elem = nullptr, *m_popup_owner = nullptr;
   VkDeviceSize m_highlight_buffer_ofs = 0;
@@ -353,14 +346,12 @@ public:
   void set_root_elem(Element* elem)
   {
     clear_layers();
-    if(elem)
-      m_layers.push_back({elem, false});
+    if(elem) m_layers.push_back({elem, false});
   }
 
   void add_layer(Element* elem, bool blocks_input = false)
   {
-    if(elem)
-      m_layers.push_back({elem, blocks_input});
+    if(elem) m_layers.push_back({elem, blocks_input});
   }
 
   void remove_layer(Element* elem);
@@ -383,9 +374,8 @@ public:
   {
     for(auto &layer: m_layers)
     {
-      if(!layer.root)
-        continue;
-      layer.root->set_position({0, 0, m_instance->w(), m_instance->h()});
+      if(!layer.root) continue;
+      layer.root->set_position({0, 0, instance()->w(), instance()->h()});
       layer.root->arrange();
     }
   }
@@ -403,9 +393,7 @@ public:
 
   template<typename T>
   texture_ptr_t require_texture(T &&pth)
-  {
-    return &m_textures.emplace(std::forward<T>(pth), Texture{}).first->second;
-  }
+  { return &m_textures.emplace(std::forward<T>(pth), Texture{}).first->second; }
 
   template<typename Pth>
   font_ptr_t require_font(Pth &&pth)
@@ -423,9 +411,7 @@ public:
 
   template<typename Pth>
   void set_default_font(Pth &&pth)
-  {
-    m_default_font = require_font(std::forward<Pth>(pth));
-  }
+  { m_default_font = require_font(std::forward<Pth>(pth)); }
 
   void render();
 

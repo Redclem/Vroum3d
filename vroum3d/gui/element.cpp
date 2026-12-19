@@ -149,8 +149,7 @@ void Grid::init()
 
 Extent Grid::get_min_dimensions()
 {
-  if(!min_dimensions_computed())
-    compute_min_dimensions();
+  compute_min_dimensions();
 
   return {m_min_width, m_min_height};
 }
@@ -160,8 +159,7 @@ void Grid::arrange()
   if(m_grid_elements.empty())
     return;
 
-  if(!min_dimensions_computed())
-    compute_min_dimensions();
+  compute_min_dimensions();
 
   std::size_t n_cols = m_min_col_width.size();
   std::size_t n_rows = m_min_row_height.size();
@@ -895,7 +893,8 @@ bool TextEntry::on_event(const Event &ev)
 {
   if(const auto* ti = ev.as<Event::TextInput>())
   {
-    if(m_font && m_font->glyphs.glyph_count(m_text) + m_font->glyphs.glyph_count(ti->text) <= m_max_glyphs)
+    const Font::GlyphAtlas* atlas = m_font ? &m_font->glyphs : nullptr;
+    if(m_font && Font::glyph_count(atlas, m_text) + Font::glyph_count(atlas, ti->text) <= m_max_glyphs)
     {
       m_text.insert(m_cursor_pos, ti->text);
       m_cursor_pos += ti->text.size();
