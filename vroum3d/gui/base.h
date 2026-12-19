@@ -257,6 +257,8 @@ public:
 
   virtual std::optional<Rect> child_clip_rect() const { return std::nullopt; }
 
+  virtual Rect highlight_rect() const { return m_position; }
+
   virtual bool on_event(const Event &) { return false; }
 
   bool visible() const { return m_visible; }

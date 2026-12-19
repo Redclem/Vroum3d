@@ -13,6 +13,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_scancode.h>
 #include <chrono>
+#include <deque>
 #include <iostream>
 #include <vector>
 #include <vulkan/vulkan_core.h>
@@ -26,9 +27,11 @@ using namespace Vroum3d::Gui;
 class GameGui : public Base {
 public:
   GameGui(DisplayInstance &di, PipelineResource &pr) :
-    Base(di, pr), m_grid(this), m_left_grid(this), m_right_grid(this), m_left_area(this, &m_left_grid, 2, 8, 6), m_right_area(this, &m_right_grid, 2, 8, 6),
-    m_name_label(this, "Name"), m_name_entry(this, 64, "Adventurer", TextEntry::TextAlign::Left), m_preset_label(this, "Presets"), m_preset_dropdown(this, 64),
-    m_feet_label(this, "Feet"), m_feet_dropdown(this, 64), m_morph_slider(this, 64, "Masculinity / Feminity", 0.0f, 1.0f, 0.5f)
+    Base(di, pr), m_grid(this), m_left_grid(this), m_right_grid(this), m_bodyparts_grid(this), m_morphs_grid(this),
+    m_left_area(this, &m_left_grid, 2, 8, 6), m_right_area(this, &m_right_grid, 2, 8, 6), m_name_label(this, "Name"),
+    m_name_entry(this, 64, "Adventurer", TextEntry::TextAlign::Left), m_preset_label(this, "Presets"), m_preset_dropdown(this, 64),
+    m_bodyparts_section(this, "Body Parts", &m_bodyparts_grid, false), m_feet_label(this, "Feet"), m_feet_dropdown(this, 64),
+    m_morphs_section(this, "Morphs", &m_morphs_grid, false), m_morph_slider(this, 64, "Masculinity / Feminity", 0.0f, 1.0f, 0.5f)
   {
     set_default_font("fonts/font.ttf");
 
@@ -55,22 +58,30 @@ public:
     m_left_grid.add_element(&m_preset_label, 0, 2, left_label_opts);
     m_left_grid.add_element(&m_preset_dropdown, 0, 3, widget_opts);
 
-    // Right panel: Body part dropdowns + Morph sliders
+    // Right panel: Body Parts + Morphs foldable sections
     m_feet_label.set_color({1.0f, 1.0f, 1.0f, 1.0f});
 
     m_feet_dropdown.add_item("Plantigrade");
     m_feet_dropdown.add_item("Digitigrade");
 
+    m_bodyparts_grid.set_col_weight(0, 1.0f);
+    m_bodyparts_grid.set_row_weight(0, 0.0f);
+    m_bodyparts_grid.set_row_weight(1, 0.0f);
+    m_bodyparts_grid.add_element(&m_feet_label, 0, 0, left_label_opts);
+    m_bodyparts_grid.add_element(&m_feet_dropdown, 0, 1, widget_opts);
+
     m_morph_slider.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
+
+    m_morphs_grid.set_col_weight(0, 1.0f);
+    m_morphs_grid.set_row_weight(0, 0.0f);
+    m_morphs_grid.add_element(&m_morph_slider, 0, 0, widget_opts);
+    m_next_morph_row = 1;
 
     m_right_grid.set_col_weight(0, 1.0f);
     m_right_grid.set_row_weight(0, 0.0f);
     m_right_grid.set_row_weight(1, 0.0f);
-    m_right_grid.set_row_weight(2, 0.0f);
-    m_right_grid.add_element(&m_feet_label, 0, 0, left_label_opts);
-    m_right_grid.add_element(&m_feet_dropdown, 0, 1, widget_opts);
-    m_right_grid.add_element(&m_morph_slider, 0, 2, widget_opts);
-    next_right = 3;
+    m_right_grid.add_element(&m_bodyparts_section, 0, 0, widget_opts);
+    m_right_grid.add_element(&m_morphs_section, 0, 1, widget_opts);
 
     m_left_area.set_bg_color({0.1f, 0.1f, 0.1f, 0.75f});
     m_right_area.set_bg_color({0.1f, 0.1f, 0.1f, 0.75f});
@@ -90,16 +101,18 @@ public:
     widget_opts.margin = 4;
 
     auto &sld = m_sld.emplace_back(this, str);
+    sld.set_text_color({1.0f, 1.0f, 1.0f, 1.0f});
     sld.set_on_change(cb);
-    m_right_grid.add_element(&sld, 0, next_right, widget_opts);
-    m_right_grid.set_row_weight(next_right, 0.0f);
+    m_morphs_grid.set_row_weight(m_next_morph_row, 0.0f);
+    m_morphs_grid.add_element(&sld, 0, m_next_morph_row, widget_opts);
 
-    next_right++;
+    m_next_morph_row++;
   }
 
 private:
   Grid m_grid;
   Grid m_left_grid, m_right_grid;
+  Grid m_bodyparts_grid, m_morphs_grid;
   ScrollArea m_left_area, m_right_area;
 
   Label m_name_label;
@@ -107,13 +120,15 @@ private:
   Label m_preset_label;
   Dropdown m_preset_dropdown;
 
+  FoldableSection m_bodyparts_section;
   Label m_feet_label;
   Dropdown m_feet_dropdown;
-  LabeledSlider m_morph_slider;
-  std::vector<LabeledSlider> m_sld;
 
-  uint32_t next_right;
-  ;
+  FoldableSection m_morphs_section;
+  LabeledSlider m_morph_slider;
+  std::deque<LabeledSlider> m_sld;
+
+  uint32_t m_next_morph_row;
 };
 
 class Game : public Display,

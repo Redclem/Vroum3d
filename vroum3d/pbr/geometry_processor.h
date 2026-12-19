@@ -288,7 +288,7 @@ public:
 private:
   void pass_normalize_indices();
   void pass_apply_transforms(const mat4 &transform, const mat3 &normal_transform);
-  void pass_compute_aabb(const mat4 &transform, bool transforms_applied);
+  void pass_compute_aabb();
 
   // Attribute generation & optimization passes
   void pass_generate_normals(bool flat_normals);

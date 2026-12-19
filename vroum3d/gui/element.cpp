@@ -1538,3 +1538,178 @@ bool Dropdown::on_event(const Event &ev)
   }
   return false;
 }
+
+void FoldableSection::init()
+{
+  Frame::init();
+  m_label.init();
+  m_label.set_parent_element(this);
+  if(m_content)
+  {
+    m_content->set_parent_element(this);
+    m_content->init();
+  }
+}
+
+px_t FoldableSection::header_height() const
+{
+  Extent label_min = const_cast<Label &>(m_label).get_min_dimensions();
+  return std::max(label_min.h, 20.0f) + 2.0f * (border() + margin());
+}
+
+Rect FoldableSection::header_rect() const
+{
+  return {position().x, position().y, position().w, std::min(position().h, header_height())};
+}
+
+Rect FoldableSection::highlight_rect() const
+{
+  return Rect(header_rect()).shrink(margin() + border());
+}
+
+void FoldableSection::set_folded(bool f)
+{
+  if(m_folded == f)
+    return;
+  m_folded = f;
+  if(m_folded && m_content && m_base)
+    m_base->on_element_hidden(m_content);
+  if(m_on_toggle)
+    m_on_toggle(m_folded);
+  on_layout_change();
+}
+
+void FoldableSection::set_content(Element* content)
+{
+  if(m_content && m_base)
+    m_base->on_element_hidden(m_content);
+  m_content = content;
+  if(m_content)
+    m_content->set_parent_element(this);
+  on_layout_change();
+}
+
+Extent FoldableSection::get_min_dimensions()
+{
+  Extent label_min = m_label.get_min_dimensions();
+  auto bord_marg = border() + margin();
+  px_t tri_area = 20.0f;
+  px_t w = label_min.w + tri_area + 2.0f * bord_marg;
+  px_t h = header_height();
+
+  if(!m_folded && m_content)
+  {
+    Extent c_min = m_content->get_min_dimensions();
+    w = std::max(w, c_min.w + m_content_indent);
+    h += m_content_spacing + c_min.h;
+  }
+
+  return {w, h};
+}
+
+void FoldableSection::arrange()
+{
+  Rect hdr = header_rect();
+  auto bord_marg = border() + margin();
+  px_t tri_area = 20.0f;
+  px_t inner_x = hdr.x + bord_marg + tri_area;
+  px_t inner_w = std::max(0.0f, hdr.w - 2.0f * bord_marg - tri_area);
+  px_t inner_h = std::max(0.0f, hdr.h - 2.0f * bord_marg);
+
+  m_label.set_position({inner_x, hdr.y + bord_marg, inner_w, inner_h});
+  m_label.arrange();
+
+  if(!m_folded && m_content)
+  {
+    px_t cy = hdr.y + hdr.h + m_content_spacing;
+    px_t cw = std::max(0.0f, position().w - m_content_indent);
+    px_t ch = std::max(0.0f, position().y + position().h - cy);
+    m_content->set_position({position().x + m_content_indent, cy, cw, ch});
+    m_content->arrange();
+  }
+}
+
+void FoldableSection::upload_buffer(char* buffer_data_ptr)
+{
+  Rect hdr = header_rect();
+  frame_write_buffer(buffer_data_ptr + Element::c_buffer_size + m_buffer_offset, Rect(hdr).shrink(margin()), border());
+
+  char* base_ptr = buffer_data_ptr + Element::c_buffer_size + m_buffer_offset + Frame::c_buffer_size;
+  rect_write_buffer(base_ptr, Rect(hdr).shrink(margin()));
+
+  Point* tri = reinterpret_cast<Point*>(base_ptr + sizeof(RectRenderData));
+  px_t cx = hdr.x + border() + margin() + 10.0f;
+  px_t cy = hdr.y + hdr.h * 0.5f;
+  px_t r = 5.0f;
+  if(m_folded)
+  {
+    tri[0] = {cx - r * 0.6f, cy - r};
+    tri[1] = {cx + r * 0.8f, cy};
+    tri[2] = {cx - r * 0.6f, cy + r};
+  }
+  else
+  {
+    tri[0] = {cx - r, cy - r * 0.6f};
+    tri[1] = {cx + r, cy - r * 0.6f};
+    tri[2] = {cx, cy + r * 0.8f};
+  }
+}
+
+void FoldableSection::record_render_commands(RenderCommands &rc)
+{
+  if(!visible())
+    return;
+
+  VkDeviceSize base_ofs = m_buffer_offset + Element::c_buffer_size + Frame::c_buffer_size;
+  rect_render(rc, base_ofs, m_header_bg_color);
+  rc.fill(base_ofs + sizeof(RectRenderData), 3, m_triangle_color);
+  Frame::record_render_commands(rc);
+  m_label.record_render_commands(rc);
+
+  if(!m_folded && m_content && m_content->visible())
+    m_content->record_render_commands(rc);
+}
+
+Element* FoldableSection::hit_test(Point p)
+{
+  if(!visible() || !position().contains(p))
+    return nullptr;
+
+  if(header_rect().contains(p))
+    return this;
+
+  if(!m_folded && m_content)
+    return m_content->hit_test(p);
+
+  return nullptr;
+}
+
+bool FoldableSection::is_or_contains(const Element* target) const
+{
+  return this == target || (m_content && m_content->is_or_contains(target));
+}
+
+bool FoldableSection::on_event(const Event &ev)
+{
+  if(const auto* mb = ev.as<Event::MouseButton>())
+  {
+    if(mb->button == SDL_BUTTON_LEFT)
+    {
+      if(mb->pressed && header_rect().contains(mb->pos))
+      {
+        m_pressed = true;
+        return true;
+      }
+      bool was_pressed = m_pressed;
+      m_pressed = false;
+      if(was_pressed && header_rect().contains(mb->pos))
+        toggle_fold();
+      return true;
+    }
+  }
+  else if(ev.is<Event::LoseFocus>())
+  {
+    m_pressed = false;
+  }
+  return false;
+}

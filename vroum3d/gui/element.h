@@ -57,6 +57,8 @@ public:
   virtual Extent get_min_dimensions() override { return {m_border + m_margin, m_border + m_margin}; }
 
   virtual void record_render_commands(RenderCommands &rc) override;
+
+  virtual Rect highlight_rect() const override { return Rect(position()).shrink(m_margin + m_border); }
 };
 
 class Image : public Element {
@@ -984,6 +986,117 @@ private:
   Math::vec4 m_bg_color = {0.22f, 0.22f, 0.22f, 1.0f};
   Math::vec4 m_item_bg_color = {0.18f, 0.18f, 0.18f, 1.0f};
   std::function<void(std::size_t, const std::string &)> m_on_select;
+};
+
+/** Framed foldable section with a triangle indicator, title label, and collapsible child element. */
+class FoldableSection : public Frame {
+public:
+  template<typename T, std::enable_if_t<std::is_convertible_v<T, std::string>, bool> = true>
+  FoldableSection(Base* base, T &&title, Element* content = nullptr, bool folded = false, px_t border = 2, px_t margin = 0) :
+    Frame(base, border, margin), m_label(base, std::forward<T>(title)), m_content(content), m_folded(folded)
+  {
+    m_label.set_parent_element(this);
+    m_label.set_color({1.0f, 1.0f, 1.0f, 1.0f});
+    if(m_content)
+      m_content->set_parent_element(this);
+    set_highlight_color({1.0f, 1.0f, 1.0f, 0.15f});
+  }
+
+  template<typename T = const char*>
+  FoldableSection(Base* base, std::uint32_t max_glyphs, T &&title = "", Element* content = nullptr, bool folded = false, px_t border = 2, px_t margin = 0) :
+    Frame(base, border, margin), m_label(base, max_glyphs, std::forward<T>(title)), m_content(content), m_folded(folded)
+  {
+    m_label.set_parent_element(this);
+    m_label.set_color({1.0f, 1.0f, 1.0f, 1.0f});
+    if(m_content)
+      m_content->set_parent_element(this);
+    set_highlight_color({1.0f, 1.0f, 1.0f, 0.15f});
+  }
+
+  static constexpr VkDeviceSize c_buffer_size = Frame::c_buffer_size + sizeof(RectRenderData) + 3 * sizeof(Point);
+
+  virtual VkDeviceSize buffer_size() const override { return c_buffer_size; }
+
+  virtual void init() override;
+  virtual void upload_buffer(char* buffer_data_ptr) override;
+  virtual Extent get_min_dimensions() override;
+  virtual void arrange() override;
+  virtual void record_render_commands(RenderCommands &rc) override;
+  virtual Element* hit_test(Point p) override;
+  virtual bool is_or_contains(const Element* target) const override;
+  virtual Rect highlight_rect() const override;
+
+  virtual bool is_interactive() const override { return true; }
+
+  virtual bool on_event(const Event &ev) override;
+
+  virtual void on_layout_change() override
+  {
+    arrange();
+    Frame::on_layout_change();
+  }
+
+  bool folded() const { return m_folded; }
+
+  void set_folded(bool f);
+
+  void fold() { set_folded(true); }
+
+  void unfold() { set_folded(false); }
+
+  void toggle_fold() { set_folded(!m_folded); }
+
+  Element* content() const { return m_content; }
+
+  void set_content(Element* content);
+
+  template<typename Text>
+  void set_title(Text &&t)
+  { m_label.set_text(std::forward<Text>(t)); }
+
+  px_t content_indent() const { return m_content_indent; }
+
+  void set_content_indent(px_t indent)
+  {
+    m_content_indent = indent;
+    on_layout_change();
+  }
+
+  px_t content_spacing() const { return m_content_spacing; }
+
+  void set_content_spacing(px_t s)
+  {
+    m_content_spacing = s;
+    on_layout_change();
+  }
+
+  const Math::vec4 &header_bg_color() const { return m_header_bg_color; }
+
+  void set_header_bg_color(const Math::vec4 &c) { m_header_bg_color = c; }
+
+  const Math::vec4 &text_color() const { return m_label.color(); }
+
+  void set_text_color(const Math::vec4 &c) { m_label.set_color(c); }
+
+  const Math::vec4 &triangle_color() const { return m_triangle_color; }
+
+  void set_triangle_color(const Math::vec4 &c) { m_triangle_color = c; }
+
+  void set_on_toggle(std::function<void(bool)> cb) { m_on_toggle = std::move(cb); }
+
+private:
+  Rect header_rect() const;
+  px_t header_height() const;
+
+  Label m_label;
+  Element* m_content = nullptr;
+  bool m_folded = false;
+  bool m_pressed = false;
+  px_t m_content_indent = 12.0f;
+  px_t m_content_spacing = 4.0f;
+  Math::vec4 m_header_bg_color = {0.22f, 0.22f, 0.22f, 1.0f};
+  Math::vec4 m_triangle_color = {1.0f, 1.0f, 1.0f, 1.0f};
+  std::function<void(bool)> m_on_toggle;
 };
 
 } // namespace Vroum3d::Gui

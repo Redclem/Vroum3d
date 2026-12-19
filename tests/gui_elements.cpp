@@ -266,5 +266,33 @@ int main(int, char*[])
   Label null_font_lbl(nullptr, "Test");
   check(null_font_lbl.buffer_size() == Element::text_byte_size(4));
 
+  // FoldableSection fold/unfold, header click, hit_test, and min dimensions
+  Spacer fold_child(nullptr, 100.0f, 60.0f);
+  FoldableSection fs(nullptr, std::uint32_t(16), "Section", &fold_child, false, 2.0f, 0.0f);
+  check(!fs.folded());
+  Extent open_min = fs.get_min_dimensions();
+  fs.set_position({0.0f, 0.0f, 150.0f, open_min.h});
+  fs.arrange();
+  check(fs.highlight_rect().h < open_min.h);
+  check(fs.hit_test({10.0f, 5.0f}) == &fs);
+
+  // Click header to fold
+  check(fs.on_event(Event{Event::MouseButton{{10.0f, 5.0f}, SDL_BUTTON_LEFT, true, 1}}));
+  check(fs.on_event(Event{Event::MouseButton{{10.0f, 5.0f}, SDL_BUTTON_LEFT, false, 1}}));
+  check(fs.folded());
+  Extent folded_min = fs.get_min_dimensions();
+  check(folded_min.h < open_min.h);
+  check(fs.hit_test({50.0f, folded_min.h + 10.0f}) == nullptr);
+
+  // Programmatic unfold
+  fs.unfold();
+  check(!fs.folded());
+
+  // Frame::highlight_rect excludes margin and border
+  Frame hl_frame(nullptr, 2.0f, 4.0f);
+  hl_frame.set_position({0.0f, 0.0f, 100.0f, 40.0f});
+  Rect hl_r = hl_frame.highlight_rect();
+  check(hl_r.x == 6.0f && hl_r.y == 6.0f && hl_r.w == 88.0f && hl_r.h == 28.0f);
+
   return 0;
 }

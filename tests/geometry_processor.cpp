@@ -54,5 +54,11 @@ int main(int, char*[])
   check(gpu_clusters[0].instance_id == 3);
   check(gpu_clusters[0].index_count == 6);
 
+  // When apply_transforms is false, AABB must remain in local space even if transform has scale/translation
+  cfg.apply_transforms = false;
+  gp.process(translate(vec3(10.0f, 0.0f, 0.0f)) * mat4(scale(vec3(5.0f, 5.0f, 5.0f))), mat3::identity(), cfg);
+  check(gp.aabb().min == vec3(0.0f, 0.0f, 0.0f));
+  check(gp.aabb().max == vec3(1.0f, 1.0f, 0.0f));
+
   return 0;
 }

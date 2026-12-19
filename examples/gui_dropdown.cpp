@@ -58,7 +58,14 @@ int main(int, char*[])
     keybind_grid.add_element(&key_buttons.back(), 1, std::uint32_t(i), btn_opts);
   }
 
-  ScrollArea keybind_scroll(&b, &keybind_grid, 2, 4);
+  FoldableSection keybind_section(&b, "Keybindings", &keybind_grid, false, 2, 0);
+
+  Grid scroll_content(&b);
+  scroll_content.set_col_weight(0, 1.0f);
+  scroll_content.set_row_weight(0, 0.0f);
+  scroll_content.add_element(&keybind_section, 0, 0);
+
+  ScrollArea keybind_scroll(&b, &scroll_content, 2, 4, 4);
 
   // Bottom dropdown: resolution (opens upward when near bottom of window)
   Dropdown res_dd(&b, 64, 2, 4);

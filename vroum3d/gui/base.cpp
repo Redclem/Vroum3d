@@ -210,7 +210,7 @@ void Base::upload_buffers()
 
   for(auto elem = m_first_element; elem; elem = elem->next_element()) { elem->upload_buffer(data_ptr); }
 
-  if(m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f) Element::rect_write_buffer(data_ptr + m_highlight_buffer_ofs, m_hovered_elem->position());
+  if(m_hovered_elem && m_hovered_elem->highlight_color().w > 0.0f) Element::rect_write_buffer(data_ptr + m_highlight_buffer_ofs, m_hovered_elem->highlight_rect());
 }
 
 void Base::record_draws(Core::CommandBufferRef<> cmd_buf)

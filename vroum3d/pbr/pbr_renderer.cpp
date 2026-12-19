@@ -1077,6 +1077,15 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
   {
     if(!active_assets.empty())
     {
+      VkMemoryBarrier2 draw_to_p2{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                  nullptr,
+                                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT,
+                                  VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                  VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT};
+      VkDependencyInfo di_p2{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 1, &draw_to_p2, 0, nullptr, 0, nullptr};
+      cmd_buf.cmd(vkCmdPipelineBarrier2, &di_p2);
+
       for(const auto &aa: active_assets)
       {
         auto &af = aa.data->frames[frame_idx];

@@ -128,7 +128,7 @@ void GeometryProcessor::process(const mat4 &transform, const mat3 &normal_transf
   const bool apply_tx = config.apply_transforms && !is_dynamic();
   if(apply_tx) { pass_apply_transforms(transform, normal_transform); }
 
-  pass_compute_aabb(transform, apply_tx);
+  pass_compute_aabb();
 
   const bool need_tangents = config.generate_missing_tangents && m_tangents.empty() && !m_uvs.empty();
 
@@ -198,18 +198,10 @@ void GeometryProcessor::pass_apply_transforms(const mat4 &transform, const mat3 
   }
 }
 
-void GeometryProcessor::pass_compute_aabb(const mat4 &transform, bool transforms_applied)
+void GeometryProcessor::pass_compute_aabb()
 {
   m_aabb = AABB();
-
-  if(transforms_applied)
-  {
-    for(const auto &pos: m_positions) { m_aabb.merge_in(pos); }
-  }
-  else
-  {
-    for(const auto &pos: m_positions) { m_aabb.merge_in(vec3(transform * vec4(pos.x, pos.y, pos.z, 1.0f))); }
-  }
+  for(const auto &pos: m_positions) { m_aabb.merge_in(pos); }
 }
 
 void GeometryProcessor::apply_vertex_remap(const unsigned int* remap, std::size_t unique_vertices, const index_t* src_indices, std::size_t index_count)
