@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Vroum3d::Pbr
@@ -117,8 +118,11 @@ public:
   void stop_animation();
   void set_animation_time(float time);
 
+  std::int32_t find_morph_target(std::string_view target_name) const;
   void set_morph_weight(std::uint32_t target_index, float weight);
+  bool set_morph_weight(std::string_view target_name, float weight);
   void set_morph_weights(const std::vector<float> &weights);
+  void set_morph_weights(const std::vector<std::pair<std::string_view, float>> &named_weights);
 
 private:
   PbrScene* m_scene = nullptr;

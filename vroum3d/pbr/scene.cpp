@@ -590,6 +590,22 @@ void SceneObject::set_animation_time(float time)
   }
 }
 
+int32_t SceneObject::find_morph_target(std::string_view target_name) const
+{
+  if(!valid())
+    return -1;
+  for(uint32_t inst_idx: m_scene->m_objects[m_id].instances)
+  {
+    const auto &mi = m_scene->mesh_instance(inst_idx);
+    if(!mi.asset)
+      continue;
+    const int32_t idx = mi.asset->meshes()[mi.mesh_index].find_morph_target(target_name);
+    if(idx >= 0)
+      return idx;
+  }
+  return -1;
+}
+
 void SceneObject::set_morph_weight(uint32_t target_index, float weight)
 {
   if(!valid())
@@ -603,12 +619,43 @@ void SceneObject::set_morph_weight(uint32_t target_index, float weight)
   }
 }
 
+bool SceneObject::set_morph_weight(std::string_view target_name, float weight)
+{
+  if(!valid())
+    return false;
+  bool found = false;
+  for(uint32_t inst_idx: m_scene->m_objects[m_id].instances)
+  {
+    auto &mi = m_scene->mesh_instance(inst_idx);
+    if(!mi.asset)
+      continue;
+    const int32_t idx = mi.asset->meshes()[mi.mesh_index].find_morph_target(target_name);
+    if(idx >= 0)
+    {
+      const uint32_t uidx = uint32_t(idx);
+      if(uidx >= mi.morph_weights.size())
+        mi.morph_weights.resize(uidx + 1, 0.0f);
+      mi.morph_weights[uidx] = weight;
+      found = true;
+    }
+  }
+  return found;
+}
+
 void SceneObject::set_morph_weights(const std::vector<float> &weights)
 {
   if(!valid())
     return;
   for(uint32_t inst_idx: m_scene->m_objects[m_id].instances)
     m_scene->mesh_instance(inst_idx).morph_weights = weights;
+}
+
+void SceneObject::set_morph_weights(const std::vector<std::pair<std::string_view, float>> &named_weights)
+{
+  if(!valid())
+    return;
+  for(const auto &[name, weight]: named_weights)
+    set_morph_weight(name, weight);
 }
 
 void PbrScene::compute_skin_matrices(const MeshInstance &inst, std::vector<mat4> &out_matrices) const

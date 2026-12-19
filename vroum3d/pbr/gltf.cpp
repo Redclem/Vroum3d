@@ -269,6 +269,28 @@ void GltfLoader::load_mesh(const tg3_model* model, const tg3_mesh* mesh_ptr, Mes
     for(uint32_t w = 0; w < mesh_ptr->weights_count; ++w)
       mesh.default_weights[w] = float(mesh_ptr->weights[w]);
   }
+  mesh.morph_target_names.clear();
+  if(mesh_ptr->ext.extras && mesh_ptr->ext.extras->type == TG3_VALUE_OBJECT)
+  {
+    const tg3_value* extras = mesh_ptr->ext.extras;
+    for(uint32_t k = 0; k < extras->object_count; ++k)
+    {
+      const auto &kv = extras->object_data[k];
+      if(kv.key.data && kv.key.len == 11 && !strncmp(kv.key.data, "targetNames", 11) && kv.value.type == TG3_VALUE_ARRAY)
+      {
+        mesh.morph_target_names.reserve(kv.value.array_count);
+        for(uint32_t t = 0; t < kv.value.array_count; ++t)
+        {
+          const auto &elem = kv.value.array_data[t];
+          if(elem.type == TG3_VALUE_STRING && elem.string_val.data)
+            mesh.morph_target_names.emplace_back(elem.string_val.data, elem.string_val.len);
+          else
+            mesh.morph_target_names.emplace_back();
+        }
+        break;
+      }
+    }
+  }
   mesh.aabb = AABB();
 
   for(uint32_t i_prim(0); i_prim != mesh_ptr->primitives_count; ++i_prim)

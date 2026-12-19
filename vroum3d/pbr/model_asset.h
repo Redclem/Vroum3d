@@ -70,7 +70,10 @@ public:
     std::string name;
     std::vector<PrimitiveDesc> primitives;
     std::vector<float> default_weights;
+    std::vector<std::string> morph_target_names;
     AABB aabb;
+
+    int32_t find_morph_target(std::string_view target_name) const;
   };
 
   struct NodeDesc
@@ -142,6 +145,7 @@ public:
   int32_t find_mesh(std::string_view name) const;
   int32_t find_node(std::string_view name) const;
   int32_t find_animation(std::string_view name) const;
+  int32_t find_morph_target(std::string_view name, uint32_t mesh_index = 0) const;
 
   const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
 

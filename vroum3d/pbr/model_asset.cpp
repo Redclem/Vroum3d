@@ -164,6 +164,21 @@ int32_t ModelAsset::find_node(std::string_view name) const
   return -1;
 }
 
+int32_t ModelAsset::MeshDesc::find_morph_target(std::string_view target_name) const
+{
+  for(std::size_t i = 0; i < morph_target_names.size(); ++i)
+    if(morph_target_names[i] == target_name)
+      return int32_t(i);
+  return -1;
+}
+
+int32_t ModelAsset::find_morph_target(std::string_view name, uint32_t mesh_index) const
+{
+  if(mesh_index >= m_meshes.size())
+    return -1;
+  return m_meshes[mesh_index].find_morph_target(name);
+}
+
 int32_t ModelAsset::find_animation(std::string_view name) const
 {
   for(std::size_t i = 0; i < m_animations.size(); ++i)
@@ -222,6 +237,7 @@ ModelAsset GltfLoader::release_to_model_asset()
     ModelAsset::MeshDesc md;
     md.name = mesh.name;
     md.default_weights = mesh.default_weights;
+    md.morph_target_names = mesh.morph_target_names;
     md.aabb = mesh.aabb;
     md.primitives.reserve(mesh.primitives.size());
     for(const auto &prim: mesh.primitives)

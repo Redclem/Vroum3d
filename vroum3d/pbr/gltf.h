@@ -198,6 +198,7 @@ public:
     std::string name;
     std::vector<Primitive> primitives;
     std::vector<float> default_weights;
+    std::vector<std::string> morph_target_names;
     mat4 transform = mat4::identity();
     mat3 normal_transform = mat3::identity();
     AABB aabb;

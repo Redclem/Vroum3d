@@ -84,6 +84,12 @@ int main(int, char*[])
     check(moved_asset.find_mesh("missing") == -1);
     check(moved_asset.find_node("missing") == -1);
     check(moved_asset.find_animation("missing") == -1);
+    check(moved_asset.find_morph_target("missing") == -1);
+
+    ModelAsset::MeshDesc md;
+    md.morph_target_names = {"Blink", "Smile", "BrowUp"};
+    check(md.find_morph_target("Smile") == 1);
+    check(md.find_morph_target("Frown") == -1);
 
     SceneObject invalid_obj;
     check(!invalid_obj.valid());
