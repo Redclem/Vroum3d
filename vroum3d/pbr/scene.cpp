@@ -54,6 +54,37 @@ mat4 invert_mat4(const mat4 &m)
   r[3][3] = (a20 * b03 - a21 * b01 + a22 * b00) * inv_det;
   return r;
 }
+
+vec4 normalize_quat(const vec4 &q)
+{
+  const float len = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  if(len > 1e-8f)
+    return {q.x / len, q.y / len, q.z / len, q.w / len};
+  return {0.0f, 0.0f, 0.0f, 1.0f};
+}
+
+vec4 quat_mul(const vec4 &a, const vec4 &b)
+{
+  return {
+    a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+}
+
+vec4 scale_quat_delta(vec4 dq, float w)
+{
+  dq = normalize_quat(dq);
+  if(dq.w < 0.0f)
+    dq = {-dq.x, -dq.y, -dq.z, -dq.w};
+  const float sin_half = std::sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
+  if(sin_half < 1e-6f)
+    return {0.0f, 0.0f, 0.0f, 1.0f};
+  const float half_angle = std::atan2(sin_half, dq.w) * w;
+  const float s = std::sin(half_angle) / sin_half;
+  return {dq.x * s, dq.y * s, dq.z * s, std::cos(half_angle)};
+}
 } // namespace
 
 mat4 Transform::to_mat4() const
@@ -417,12 +448,71 @@ SceneObject PbrScene::attach_skinned_mesh(const SceneObject &skeleton_owner, con
   return SceneObject(this, obj_id);
 }
 
+void PbrScene::apply_object_pose(ObjectRecord &rec)
+{
+  if(!rec.asset)
+    return;
+
+  const auto &src_nodes = rec.asset->nodes();
+  for(std::size_t i = 0; i < rec.node_map.size() && i < src_nodes.size(); ++i)
+  {
+    const uint32_t sn = rec.node_map[i];
+    if(sn == 0xFFFFFFFFu)
+      continue;
+    auto &n = m_nodes[sn];
+    if(!n.has_matrix_override)
+    {
+      n.local.translation = src_nodes[i].translation;
+      n.local.rotation = src_nodes[i].rotation;
+      n.local.scale = src_nodes[i].scale;
+      mark_dirty(sn);
+    }
+  }
+
+  if(rec.has_animation)
+    rec.anim_player.apply(*this);
+
+  if(rec.has_bone_morphs)
+  {
+    const auto &bms = rec.asset->bone_morphs();
+    for(std::size_t bm_idx = 0; bm_idx < rec.bone_morph_weights.size() && bm_idx < bms.size(); ++bm_idx)
+    {
+      const float w = rec.bone_morph_weights[bm_idx];
+      if(std::abs(w) <= 1e-5f)
+        continue;
+
+      for(const auto &ch: bms[bm_idx].channels)
+      {
+        if(ch.target_node >= rec.node_map.size())
+          continue;
+        const uint32_t sn = rec.node_map[ch.target_node];
+        if(sn == 0xFFFFFFFFu)
+          continue;
+
+        auto &n = m_nodes[sn];
+        if(ch.has_translation)
+          n.local.translation += ch.delta_translation * w;
+        if(ch.has_rotation)
+          n.local.rotation = normalize_quat(quat_mul(n.local.rotation, scale_quat_delta(ch.delta_rotation, w)));
+        if(ch.has_scale)
+          n.local.scale += ch.delta_scale * w;
+        n.has_matrix_override = false;
+        mark_dirty(sn);
+      }
+    }
+  }
+}
+
 void PbrScene::update_animations(float dt)
 {
   for(auto &obj: m_objects)
   {
     if(obj.has_animation)
+    {
       obj.anim_player.advance(dt, *this);
+      if(obj.has_bone_morphs)
+        apply_object_pose(obj);
+    }
   }
 }
 
@@ -574,8 +664,12 @@ bool SceneObject::play_animation(std::size_t clip_index, bool loop, float speed)
 
 void SceneObject::stop_animation()
 {
-  if(valid())
-    m_scene->m_objects[m_id].has_animation = false;
+  if(!valid())
+    return;
+  auto &rec = m_scene->m_objects[m_id];
+  rec.has_animation = false;
+  if(rec.has_bone_morphs)
+    m_scene->apply_object_pose(rec);
 }
 
 void SceneObject::set_animation_time(float time)
@@ -586,7 +680,10 @@ void SceneObject::set_animation_time(float time)
   if(rec.has_animation)
   {
     rec.anim_player.set_time(time);
-    rec.anim_player.apply(*m_scene);
+    if(rec.has_bone_morphs)
+      m_scene->apply_object_pose(rec);
+    else
+      rec.anim_player.apply(*m_scene);
   }
 }
 
@@ -648,6 +745,68 @@ void SceneObject::set_morph_weights(const std::vector<float> &weights)
     return;
   for(uint32_t inst_idx: m_scene->m_objects[m_id].instances)
     m_scene->mesh_instance(inst_idx).morph_weights = weights;
+}
+
+bool SceneObject::set_bone_morph_weight(std::string_view name, float weight)
+{
+  if(!valid() || !asset())
+    return false;
+  const int32_t idx = asset()->find_bone_morph(name);
+  if(idx < 0)
+    return false;
+  return set_bone_morph_weight(std::size_t(idx), weight);
+}
+
+bool SceneObject::set_bone_morph_weight(std::size_t index, float weight)
+{
+  if(!valid())
+    return false;
+  auto &rec = m_scene->m_objects[m_id];
+  if(!rec.asset || index >= rec.asset->bone_morphs().size())
+    return false;
+
+  if(index >= rec.bone_morph_weights.size())
+    rec.bone_morph_weights.resize(index + 1, 0.0f);
+  rec.bone_morph_weights[index] = weight;
+  rec.has_bone_morphs = false;
+  for(float w: rec.bone_morph_weights)
+  {
+    if(std::abs(w) > 1e-5f)
+    {
+      rec.has_bone_morphs = true;
+      break;
+    }
+  }
+  m_scene->apply_object_pose(rec);
+  return true;
+}
+
+void SceneObject::set_bone_morph_weights(const std::vector<float> &weights)
+{
+  if(!valid())
+    return;
+  auto &rec = m_scene->m_objects[m_id];
+  rec.bone_morph_weights = weights;
+  rec.has_bone_morphs = false;
+  for(float w: rec.bone_morph_weights)
+  {
+    if(std::abs(w) > 1e-5f)
+    {
+      rec.has_bone_morphs = true;
+      break;
+    }
+  }
+  m_scene->apply_object_pose(rec);
+}
+
+void SceneObject::clear_bone_morphs()
+{
+  if(!valid())
+    return;
+  auto &rec = m_scene->m_objects[m_id];
+  rec.bone_morph_weights.clear();
+  rec.has_bone_morphs = false;
+  m_scene->apply_object_pose(rec);
 }
 
 void SceneObject::set_morph_weights(const std::vector<std::pair<std::string_view, float>> &named_weights)

@@ -17,7 +17,8 @@ ModelAsset::ModelAsset(ModelAsset &&other) noexcept :
   m_n_cluster_indices(std::exchange(other.m_n_cluster_indices, 0)), m_n_skin_vertices(std::exchange(other.m_n_skin_vertices, 0)),
   m_n_morph_deltas(std::exchange(other.m_n_morph_deltas, 0)), m_images(std::move(other.m_images)), m_samplers(std::move(other.m_samplers)),
   m_materials(std::move(other.m_materials)), m_meshes(std::move(other.m_meshes)), m_nodes(std::move(other.m_nodes)),
-  m_skins(std::move(other.m_skins)), m_animations(std::move(other.m_animations)), m_lights(std::move(other.m_lights)),
+  m_skins(std::move(other.m_skins)), m_animations(std::move(other.m_animations)), m_bone_morphs(std::move(other.m_bone_morphs)),
+  m_lights(std::move(other.m_lights)),
   m_cameras(std::move(other.m_cameras)), m_aabb(other.m_aabb)
 {
   other.m_aabb = AABB();
@@ -49,6 +50,7 @@ ModelAsset &ModelAsset::operator=(ModelAsset &&other) noexcept
     m_nodes = std::move(other.m_nodes);
     m_skins = std::move(other.m_skins);
     m_animations = std::move(other.m_animations);
+    m_bone_morphs = std::move(other.m_bone_morphs);
     m_lights = std::move(other.m_lights);
     m_cameras = std::move(other.m_cameras);
     m_aabb = other.m_aabb;
@@ -82,6 +84,7 @@ void ModelAsset::destroy()
   m_nodes.clear();
   m_skins.clear();
   m_animations.clear();
+  m_bone_morphs.clear();
   m_lights.clear();
   m_cameras.clear();
   m_material_offset = 0;
@@ -187,6 +190,21 @@ int32_t ModelAsset::find_animation(std::string_view name) const
   return -1;
 }
 
+int32_t ModelAsset::find_bone_morph(std::string_view name) const
+{
+  for(std::size_t i = 0; i < m_bone_morphs.size(); ++i)
+    if(m_bone_morphs[i].name == name)
+      return int32_t(i);
+  return -1;
+}
+
+std::size_t ModelAsset::add_bone_morph_from_animation(std::size_t animation_index, float sample_time)
+{
+  const std::size_t idx = m_bone_morphs.size();
+  m_bone_morphs.push_back(extract_bone_morph(m_animations.at(animation_index), *this, sample_time));
+  return idx;
+}
+
 ModelAsset GltfLoader::release_to_model_asset()
 {
   ModelAsset asset;
@@ -282,6 +300,12 @@ ModelAsset GltfLoader::release_to_model_asset()
     nd.weights = std::move(node.weights);
     nd.children = std::move(node.children);
     asset.m_nodes.push_back(std::move(nd));
+  }
+
+  for(const auto &clip: asset.m_animations)
+  {
+    if(clip.name.starts_with("BM_"))
+      asset.m_bone_morphs.push_back(extract_bone_morph(clip, asset, 0.0f));
   }
 
   m_images.clear();

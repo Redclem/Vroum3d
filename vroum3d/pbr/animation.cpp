@@ -1,9 +1,11 @@
 #include "animation.h"
 
+#include "model_asset.h"
 #include "scene.h"
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 using namespace Vroum3d::Math;
 using namespace Vroum3d::Pbr;
@@ -76,6 +78,21 @@ vec4 slerp_quat(vec4 q0, vec4 q1, float t)
   const float s0 = std::cos(theta) - d * sin_theta / sin_theta_0;
   const float s1 = sin_theta / sin_theta_0;
   return {s0 * q0.x + s1 * q1.x, s0 * q0.y + s1 * q1.y, s0 * q0.z + s1 * q1.z, s0 * q0.w + s1 * q1.w};
+}
+
+vec4 quat_conjugate(const vec4 &q)
+{
+  return {-q.x, -q.y, -q.z, q.w};
+}
+
+vec4 quat_mul(const vec4 &a, const vec4 &b)
+{
+  return {
+    a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
 }
 
 } // namespace
@@ -269,4 +286,63 @@ void AnimationPlayer::apply(PbrScene &scene) const
       break;
     }
   }
+}
+
+BoneMorphClip Vroum3d::Pbr::extract_bone_morph(const AnimationClip &clip, const ModelAsset &asset, float sample_time)
+{
+  BoneMorphClip bm;
+  bm.name = clip.name;
+
+  const auto &nodes = asset.nodes();
+  std::unordered_map<uint32_t, std::size_t> node_to_ch;
+
+  auto get_channel = [&](uint32_t node_idx) -> BoneMorphChannel & {
+    auto [it, inserted] = node_to_ch.emplace(node_idx, bm.channels.size());
+    if(inserted)
+      bm.channels.push_back(BoneMorphChannel{node_idx});
+    return bm.channels[it->second];
+  };
+
+  for(const auto &ch: clip.channels)
+  {
+    if(ch.target_node < 0 || std::size_t(ch.target_node) >= nodes.size() || ch.sampler_index >= clip.samplers.size())
+      continue;
+
+    const uint32_t node_idx = uint32_t(ch.target_node);
+    const auto &rest = nodes[node_idx];
+    const auto &sampler = clip.samplers[ch.sampler_index];
+
+    switch(ch.path)
+    {
+    case AnimationChannel::Path::TRANSLATION:
+    {
+      BoneMorphChannel &dst = get_channel(node_idx);
+      dst.delta_translation = sampler.sample_vec3(sample_time) - rest.translation;
+      dst.has_translation = true;
+      break;
+    }
+    case AnimationChannel::Path::ROTATION:
+    {
+      BoneMorphChannel &dst = get_channel(node_idx);
+      const vec4 r_pose = normalize_quat(sampler.sample_quat(sample_time));
+      const vec4 r_rest = normalize_quat(rest.rotation);
+      vec4 dr = normalize_quat(quat_mul(quat_conjugate(r_rest), r_pose));
+      if(dr.w < 0.0f)
+        dr = {-dr.x, -dr.y, -dr.z, -dr.w};
+      dst.delta_rotation = dr;
+      dst.has_rotation = true;
+      break;
+    }
+    case AnimationChannel::Path::SCALE:
+    {
+      BoneMorphChannel &dst = get_channel(node_idx);
+      dst.delta_scale = sampler.sample_vec3(sample_time) - rest.scale;
+      dst.has_scale = true;
+      break;
+    }
+    case AnimationChannel::Path::WEIGHTS: break;
+    }
+  }
+
+  return bm;
 }

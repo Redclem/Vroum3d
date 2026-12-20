@@ -97,31 +97,43 @@ public:
   ModelAsset &operator=(ModelAsset &&other) noexcept;
   ~ModelAsset() { destroy(); }
 
-  /** Convenience loader: parses, processes in local space, uploads to GPU, and returns a ModelAsset. */
+  /** @brief Convenience loader: parses, processes in local space, uploads to GPU, and returns a ModelAsset. */
   static ModelAsset load(Core::Instance &instance, const char* file_pth, GeometryProcessConfig config = {});
 
+  /** @brief Release all owned Vulkan buffers, images, samplers, and CPU metadata. */
   void destroy();
 
+  /** @brief Return true if this ModelAsset holds uploaded GPU resources. */
   bool valid() const { return m_instance != nullptr; }
 
+  /** @brief Return the unified GPU buffer containing materials, vertices, indices, clusters, skinning, and morphs. */
   const VkHandle<VkBuffer> &buffer() const { return m_buffer; }
 
+  /** @brief Return byte offset of MaterialData[] inside buffer(). */
   VkDeviceSize material_offset() const { return m_material_offset; }
 
+  /** @brief Return byte offset of PackedVertex[] inside buffer(). */
   VkDeviceSize vertex_offset() const { return m_vertex_offset; }
 
+  /** @brief Return byte offset of raw index_t[] inside buffer(). */
   VkDeviceSize index_offset() const { return m_index_offset; }
 
+  /** @brief Return byte offset of cluster-reordered index_t[] inside buffer(). */
   VkDeviceSize cluster_index_offset() const { return m_cluster_index_offset; }
 
+  /** @brief Return byte offset of GpuCluster[] inside buffer(). */
   VkDeviceSize cluster_offset() const { return m_cluster_offset; }
 
+  /** @brief Return byte offset of SkinVertex[] inside buffer(). */
   VkDeviceSize skin_offset() const { return m_skin_offset; }
 
+  /** @brief Return byte offset of MorphDelta[] inside buffer(). */
   VkDeviceSize morph_offset() const { return m_morph_offset; }
 
+  /** @brief Return true if this asset contains skeletal skinning data. */
   bool has_skinning() const { return !m_skins.empty() && m_n_skin_vertices > 0; }
 
+  /** @brief Return true if this asset contains morph target deltas. */
   bool has_morphs() const { return m_n_morph_deltas > 0; }
 
   uint32_t n_clusters() const { return m_n_clusters; }
@@ -142,9 +154,23 @@ public:
 
   const std::vector<AnimationClip> &animations() const { return m_animations; }
 
+  const std::vector<BoneMorphClip> &bone_morphs() const { return m_bone_morphs; }
+
+  /** @brief Find a mesh index by name, or -1 if not found. */
   int32_t find_mesh(std::string_view name) const;
+  /** @brief Find a node index by name, or -1 if not found. */
   int32_t find_node(std::string_view name) const;
+  /** @brief Find an animation clip index by name, or -1 if not found. */
   int32_t find_animation(std::string_view name) const;
+  /** @brief Find an extracted bone morph index by name, or -1 if not found. */
+  int32_t find_bone_morph(std::string_view name) const;
+
+  /** @brief Register a pre-built BoneMorphClip on this asset. */
+  void add_bone_morph(BoneMorphClip clip) { m_bone_morphs.push_back(std::move(clip)); }
+
+  /** @brief Extract and register a BoneMorphClip from @p animation_index at @p sample_time. */
+  std::size_t add_bone_morph_from_animation(std::size_t animation_index, float sample_time = 0.0f);
+  /** @brief Find a morph target index by name on @p mesh_index, or -1 if not found. */
   int32_t find_morph_target(std::string_view name, uint32_t mesh_index = 0) const;
 
   const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
@@ -153,8 +179,11 @@ public:
 
   const AABB &aabb() const { return m_aabb; }
 
+  /** @brief Write texture image views into descriptor set @p ds at @p binding. */
   void write_texture_set(VkDescriptorSet ds, uint32_t binding) const;
+  /** @brief Write samplers into descriptor set @p ds at @p binding. */
   void write_samplers_set(VkDescriptorSet ds, uint32_t binding) const;
+  /** @brief Write the material storage buffer descriptor into @p ds at @p binding. */
   void write_material_buffer(VkDescriptorSet ds, uint32_t binding) const;
 
 private:
@@ -181,6 +210,7 @@ private:
   std::vector<NodeDesc> m_nodes;
   std::vector<SkinDesc> m_skins;
   std::vector<AnimationClip> m_animations;
+  std::vector<BoneMorphClip> m_bone_morphs;
   std::vector<GltfPipeline::Light> m_lights;
   std::vector<GltfLoader::CameraInfo> m_cameras;
   AABB m_aabb;

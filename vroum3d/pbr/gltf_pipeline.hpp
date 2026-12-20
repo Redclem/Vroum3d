@@ -14,6 +14,7 @@
 namespace Vroum3d::Pbr
 {
 
+/** @brief InstanceInfo specialization enabling PBR indirect/scalar/demote features and sampled depth. */
 template<typename BaseInstanceInfo = Core::DisplayInstanceInfo<>>
 struct InstanceInfo : BaseInstanceInfo
 {
@@ -24,8 +25,10 @@ struct InstanceInfo : BaseInstanceInfo
 
   InstanceInfo() {}
 
+  /** @brief Request VK_IMAGE_USAGE_SAMPLED_BIT on depth attachments for Hi-Z reduction. */
   VkImageUsageFlags depth_image_additional_usage() const { return VK_IMAGE_USAGE_SAMPLED_BIT; }
 
+  /** @brief Score a physical device, rejecting GPUs missing required PBR/indirect features. */
   int64_t rate_physical_device(VkPhysicalDevice pdev)
   {
     auto score = base_ii_t::rate_physical_device(pdev);
@@ -44,6 +47,7 @@ struct InstanceInfo : BaseInstanceInfo
     return score;
   }
 
+  /** @brief Populate VkDevice pNext feature structs for PBR rendering. */
   void build_device_pnext()
   {
     base_ii_t::build_device_pnext();
@@ -61,6 +65,7 @@ struct InstanceInfo : BaseInstanceInfo
 
 struct GltfPipelineInfo;
 
+/** @brief Opaque/alpha-mask PBR graphics pipeline and shared GPU struct layouts. */
 class GltfPipeline : public Vroum3d::Core::Pipeline {
 public:
   using vec3 = Vroum3d::Math::vec3;
@@ -185,6 +190,7 @@ public:
   GltfPipeline(PipelineResource &pr) : Pipeline(pr, PipelineInfo(pr)) {}
 };
 
+/** @brief Alpha-blended PBR graphics pipeline (depth writes disabled). */
 class GltfBlendPipeline : public Vroum3d::Core::Pipeline {
 public:
   GltfBlendPipeline(Vroum3d::Core::PipelineResource &pr) : Pipeline(pr, GltfPipeline::PipelineInfoT<true>(pr)) {}
@@ -221,6 +227,7 @@ struct ShadowPipelineInfo<true> : Vroum3d::Core::RenderPipelineInformation
   std::array<VkPipelineColorBlendAttachmentState, 1> blend_attachment_states() const { return {}; }
 };
 
+/** @brief Depth-only shadow map rendering pipeline (optionally alpha-tested when @p Alpha is true). */
 template<bool Alpha = false>
 class ShadowPipeline : public Vroum3d::Core::Pipeline {
 public:

@@ -190,5 +190,25 @@ int main(int, char*[])
     check(approx(out[0].x, 10.0f) && approx(out[1].x, 1.0f) && approx(out[2].x, 10.0f) && approx(out[3].x, -1.0f));
   }
 
+  // 7. BoneMorphClip registration and lookup on ModelAsset
+  {
+    ModelAsset ma;
+    BoneMorphClip bm;
+    bm.name = "BM_WideShoulders";
+    bm.channels.push_back(BoneMorphChannel{0, {0.2f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {0.5f, 0.0f, 0.0f}, true, false, true});
+    ma.add_bone_morph(std::move(bm));
+    check(ma.bone_morphs().size() == 1);
+    check(ma.find_bone_morph("BM_WideShoulders") == 0);
+    check(ma.find_bone_morph("Missing") == -1);
+
+    // extract_bone_morph on empty asset safely ignores out-of-range node channels
+    AnimationClip clip;
+    clip.name = "BM_Empty";
+    clip.samplers.push_back(AnimationSampler{{0.0f}, {1.0f, 2.0f, 3.0f}, 3, AnimationSampler::Interpolation::STEP});
+    clip.channels.push_back(AnimationChannel{0, 0, AnimationChannel::Path::TRANSLATION});
+    BoneMorphClip extracted = extract_bone_morph(clip, ma);
+    check(extracted.name == "BM_Empty" && extracted.channels.empty());
+  }
+
   return 0;
 }

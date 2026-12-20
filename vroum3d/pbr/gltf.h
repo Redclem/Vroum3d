@@ -264,6 +264,7 @@ public:
     float zfar = 0.0f;  // 0 if unspecified
     bool valid = false;
 
+  /** @brief Convert this parsed glTF camera into a PerspectiveCamera using horizontal FOV for @p aspect. */
     Math::PerspectiveCamera to_camera(float aspect = 1.0f) const
     {
       const float fov_x =
@@ -272,23 +273,43 @@ public:
     }
   };
 
+  /** @brief Parse node hierarchy, local transforms, skin references, and default node morph weights. */
   void load_nodes(const tg3_model* model);
+
+  /** @brief Parse skeletal skin definitions (joints and inverse bind matrices). */
   void load_skins(const tg3_model* model);
+
+  /** @brief Parse keyframe animation clips (samplers and channels). */
   void load_animations(const tg3_model* model);
+
+  /** @brief Parse a glTF/GLB file, process all meshes/materials/textures, and pack CPU geometry buffers. */
   void load_meshes(const char* file_pth);
-  // Loads only node transforms, KHR_lights_punctual lights, and cameras without processing meshes, materials, or textures.
+
+  /** @brief Load only node transforms, KHR_lights_punctual lights, and cameras without processing meshes or textures. */
   void load_scene_info(const char* file_pth);
 
+  /** @brief Parse PBR metallic-roughness materials and alpha modes. */
   void load_materials(const tg3_model* model);
+
+  /** @brief Load and process all primitives of a single glTF mesh. */
   void load_mesh(const tg3_model* model, const tg3_mesh* mesh_ptr, Mesh &mesh);
+
+  /** @brief Register a glTF texture entry linking an image and sampler. */
   void load_texture(const tg3_texture* texture_ptr);
+
+  /** @brief Decode or transcode (KTX2/BasisU or STB) a glTF image into CPU memory. */
   void load_image(const tg3_model* model, const tg3_image* image_ptr, Image &img);
+
+  /** @brief Create Vulkan samplers for all glTF sampler descriptors. */
   void load_samplers(const tg3_model* model);
 
+  /** @brief Determine color vs. linear/normal usage for each image before decoding. */
   void find_image_uses(const tg3_model* model);
 
+  /** @brief Extract attributes, skinning, and morph targets for a primitive and run GeometryProcessor. */
   void assemble_primitive(const tg3_model* model, const tg3_primitive* prim, Primitive &dst, const Mesh &mesh);
 
+  /** @brief Return the total number of primitives across all loaded meshes. */
   std::size_t n_prims()
   {
     std::size_t result(0);
@@ -302,18 +323,34 @@ public:
     void operator()(char* out, uint32_t comp, auto value) { reinterpret_cast<OutType*>(out)[comp] = value; }
   };
 
+  /**
+   * @brief Decode a glTF accessor (including sparse accessors) into @p out.
+   * @tparam OutType Destination scalar type (float, uint32_t, etc.).
+   * @param mdl Source tinygltf model.
+   * @param acc Accessor to read (may have buffer_view == -1 if sparse).
+   * @param out Destination buffer pointer.
+   * @param out_stride Byte stride between output elements (0 = tightly packed).
+   * @param postconv Per-component callback writing converted values into @p out.
+   */
   template<typename OutType, typename PostConvert = PostConvDefault<OutType>>
   static void load_attribute(const tg3_model* mdl, const tg3_accessor* acc, char* out, std::size_t out_stride, PostConvert &&postconv = PostConvDefault<OutType>());
 
+  /** @brief Destroy all owned Vulkan buffers, images, samplers, and CPU staging data. */
   void destroy();
 
+  /** @brief Upload packed geometry buffers and decoded images to GPU memory on the transfer queue. */
   void upload(bool images_only = false);
 
-  /** Transfer uploaded GPU resources and scene metadata into a standalone ModelAsset, resetting this loader. */
+  /** @brief Transfer uploaded GPU resources and scene metadata into a standalone ModelAsset, resetting this loader. */
   ModelAsset release_to_model_asset();
 
+  /** @brief Write all uploaded image views to descriptor set @p ds at @p binding. */
   void write_texture_set(VkDescriptorSet ds, uint32_t binding);
+
+  /** @brief Write all created samplers to descriptor set @p ds at @p binding. */
   void write_samplers_set(VkDescriptorSet ds, uint32_t binding);
+
+  /** @brief Write primitive storage buffer bindings to descriptor set @p ds. */
   void write_storage_set(VkDescriptorSet ds);
 
   const auto &meshes() { return m_meshes; }
@@ -355,32 +392,47 @@ public:
 
   uint32_t n_cluster_indices() const { return m_n_cluster_indices; }
 
+  /** @brief Pack materials, vertices, indices, clusters, skinning, and morph deltas into a single staging buffer. */
   void pack_primitive_data();
 
+  /** @brief Return parsed material metadata at @p idx. */
   const auto &material(uint32_t idx) const { return m_materials[idx]; }
 
+  /** @brief Round @p size up to the device's minStorageBufferOffsetAlignment. */
   VkDeviceSize align_storage_size(VkDeviceSize size) { return (size + m_storage_buffer_alignment_mask) & ~m_storage_buffer_alignment_mask; }
 
-  void set_apply_transforms(bool at) { m_process_config.apply_transforms = at; }
-
-  void set_process_config(const GeometryProcessConfig &config) { m_process_config = config; }
-
-  const GeometryProcessConfig &process_config() const { return m_process_config; }
-
-  bool has_lights() const { return !m_lights.empty(); }
-
-  const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
-
-  bool has_camera() const { return !m_cameras.empty(); }
-
-  const std::vector<CameraInfo> &cameras() const { return m_cameras; }
-
-  const CameraInfo &camera(std::size_t idx = 0) const { return m_cameras.at(idx); }
-
+  /** @brief Select optimal GPU transcode formats for color and normal KTX2 textures. */
   void choose_texture_transcode_format();
 
+  /** @brief Set whether node transforms are baked into geometry during processing. */
+  void set_apply_transforms(bool at) { m_process_config.apply_transforms = at; }
+
+  /** @brief Set geometry processing configuration (meshlets, LoDs, tangents, etc.). */
+  void set_process_config(const GeometryProcessConfig &config) { m_process_config = config; }
+
+  /** @brief Return the current geometry processing configuration. */
+  const GeometryProcessConfig &process_config() const { return m_process_config; }
+
+  /** @brief Return true if any KHR_lights_punctual lights were extracted. */
+  bool has_lights() const { return !m_lights.empty(); }
+
+  /** @brief Return the extracted lights. */
+  const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
+
+  /** @brief Return true if any cameras were extracted. */
+  bool has_camera() const { return !m_cameras.empty(); }
+
+  /** @brief Return all extracted cameras. */
+  const std::vector<CameraInfo> &cameras() const { return m_cameras; }
+
+  /** @brief Return the extracted camera at @p idx. */
+  const CameraInfo &camera(std::size_t idx = 0) const { return m_cameras.at(idx); }
+
 private:
+  /** @brief Parse a .gltf or .glb file into a tinygltf v3 @p model. */
   static void parse_model(const char* file_pth, tg3_model &model);
+
+  /** @brief Extract KHR_lights_punctual lights and perspective cameras from @p model. */
   void extract_lights_and_cameras(const tg3_model* model);
 
   using meshes_t = std::vector<Mesh>;

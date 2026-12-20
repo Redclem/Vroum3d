@@ -17,6 +17,12 @@
 namespace Vroum3d::Pbr
 {
 
+/**
+ * @brief Manages shadow map images, samplers, light matrices, and shadow pass recording.
+ *
+ * Supports directional/orthographic shadow maps, omnidirectional point-light cubemaps,
+ * static/dynamic shadow passes, and volumetric shadow baking.
+ */
 class ShadowMapManager {
 public:
   using Light = GltfPipeline::Light;
@@ -40,6 +46,10 @@ public:
   // TODO : remove vol_sampler
   VkHandle<VkSampler> vol_sampler; // Nearest non-comparison sampler for (d_first, d_opaque) volumetric shadow maps
 
+  /**
+   * @brief Create a default set of sample lights for testing or fallback scenes.
+   * @return Vector of default Light definitions.
+   */
   static std::vector<Light> default_lights()
   {
     std::vector<Light> res;
@@ -50,6 +60,10 @@ public:
     return res;
   }
 
+  /**
+   * @brief Create the hardware PCF comparison sampler and volumetric nearest sampler.
+   * @param dev Vulkan logical device.
+   */
   void create_samplers(VkDevice dev)
   {
     using namespace Vroum3d;
@@ -82,6 +96,12 @@ public:
     vk_check(vkCreateSampler(dev, &si, nullptr, &vol_sampler));
   }
 
+  /**
+   * @brief Populate the GPU LightStorage buffer and compute light-space view-projection matrices.
+   * @param lights_ptr Mapped destination LightStorage struct.
+   * @param scene_aabb World-space AABB of the scene (used to fit directional shadow frustums).
+   * @param ambient    Global ambient radiance.
+   */
   void setup_lights(GltfPipeline::LightStorage* lights_ptr, const AABB &scene_aabb, const vec3 &ambient = vec3(0))
   {
     using namespace Math;
@@ -129,6 +149,14 @@ public:
     }
   }
 
+  /**
+   * @brief Bake static shadow maps for all configured lights using a legacy GltfLoader scene.
+   * @param inst          Core Vulkan instance.
+   * @param pr            Pipeline resource cache.
+   * @param cmd_pool      Command pool for one-shot recording.
+   * @param gltf_loader   Loaded glTF asset providing geometry and materials.
+   * @param lights_buffer GPU buffer containing LightStorage data.
+   */
   void bake(Core::Instance &inst, Core::PipelineResource &pr, Core::CommandPool &cmd_pool, GltfLoader &gltf_loader, Core::Buffer &lights_buffer)
   {
     using namespace Vroum3d;
@@ -437,6 +465,19 @@ public:
     for(auto view: tmp_views) vkDestroyImageView(inst.device(), view, nullptr);
   }
 
+  /**
+   * @brief Bake volumetric shadow maps via compute raymarching for all configured lights.
+   * @param inst            Core Vulkan instance.
+   * @param pr              Pipeline resource cache.
+   * @param cmd_pool        Command pool for one-shot recording.
+   * @param lights_buffer   GPU buffer containing LightStorage data.
+   * @param props1_view     First volumetric property 3D image view.
+   * @param props2_view     Second volumetric property 3D image view.
+   * @param props3_view     Third volumetric property 3D image view.
+   * @param vol_tex_sampler Sampler for volumetric property textures.
+   * @param vol_aabb        World-space bounding box of the volume.
+   * @param vol_extent      3D voxel resolution of the volume.
+   */
   void bake_volumetric(Core::Instance &inst, Core::PipelineResource &pr, Core::CommandPool &cmd_pool, Core::Buffer &lights_buffer, VkImageView props1_view,
                        VkImageView props2_view, VkImageView props3_view, VkSampler vol_tex_sampler, const AABB &vol_aabb, VkExtent3D vol_extent)
   {
@@ -568,6 +609,10 @@ public:
     return dim;
   }
 
+  /**
+   * @brief Destroy all shadow map images, cubemap face views, and samplers.
+   * @param dev Vulkan logical device.
+   */
   void destroy(VkDevice dev)
   {
     for(auto &faces: cubemap_face_views)
@@ -580,7 +625,10 @@ public:
     shadowmaps.clear();
   }
 
-  /** Allocate shadow map images/views and per-face cubemap views for all configured lights. */
+  /**
+   * @brief Allocate shadow map images/views and per-face cubemap views for all configured lights.
+   * @param inst Core Vulkan instance used to allocate images.
+   */
   void prepare_shadowmaps(Core::Instance &inst)
   {
     for(auto &faces: cubemap_face_views)
@@ -624,6 +672,9 @@ public:
     }
   }
 
+  /**
+   * @brief Per-ModelAsset descriptor sets bound during opaque and alpha-tested shadow passes.
+   */
   struct AssetShadowBinding
   {
     const ModelAsset* asset = nullptr;
@@ -632,8 +683,15 @@ public:
   };
 
   /**
-   * Record shadow map rendering passes for one or more ModelAssets in a PbrScene into any CommandBuffer
-   * (usable once at init for static shadows, or every frame for dynamic shadows).
+   * @brief Record shadow map rendering passes for one or more ModelAssets in a PbrScene into any CommandBuffer.
+   *
+   * Usable once at initialization for static shadows, or every frame for dynamic shadows.
+   *
+   * @param cmd_buf           Target command buffer.
+   * @param shadow_pipe       Opaque shadow pipeline.
+   * @param shadow_pipe_alpha Alpha-tested shadow pipeline.
+   * @param asset_bindings    Per-asset shadow descriptor set bindings.
+   * @param scene             PbrScene containing visible mesh instances.
    */
   void record_shadow_passes(Core::CommandBufferRef<> cmd_buf, ShadowPipeline<false> &shadow_pipe, ShadowPipeline<true> &shadow_pipe_alpha,
                             const std::vector<AssetShadowBinding> &asset_bindings, const PbrScene &scene)

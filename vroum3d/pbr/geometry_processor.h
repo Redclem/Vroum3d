@@ -15,6 +15,7 @@ namespace Vroum3d::Pbr
 // Set to false to compile out all meshoptimizer analysis & std::cout stats reporting with zero runtime overhead
 inline constexpr bool c_enable_geometry_opt_stats = true;
 
+/** @brief Configuration flags and parameters for GeometryProcessor::process(). */
 struct GeometryProcessConfig
 {
   bool apply_transforms = true;
@@ -217,38 +218,60 @@ public:
 
   const std::vector<std::vector<MorphDelta>> &morph_targets() const { return m_morph_targets; }
 
-  // Run all enabled geometry processing passes in canonical order
+  /**
+   * @brief Run all enabled geometry processing passes in canonical order.
+   * @param transform Mesh-to-world transform (applied only when config.apply_transforms is true and !is_dynamic()).
+   * @param normal_transform Normal matrix corresponding to @p transform.
+   * @param config Processing and meshlet/LoD configuration.
+   */
   void process(const mat4 &transform, const mat3 &normal_transform, const GeometryProcessConfig &config = {});
 
-  // Metadata queries
+  /** @brief Return the processed vertex count. */
   uint32_t vertex_count() const { return static_cast<uint32_t>(m_positions.size()); }
 
+  /** @brief Return the index count for the specified LoD level. */
   uint32_t index_count(uint32_t lod = 0) const;
 
+  /** @brief Return the total index count across all LoDs. */
   uint32_t total_index_count() const { return static_cast<uint32_t>(m_indices.size()); }
 
+  /** @brief Return true if per-vertex normals are present. */
   bool has_normals() const { return !m_normals.empty(); }
 
+  /** @brief Return true if per-vertex tangents are present. */
   bool has_tangents() const { return !m_tangents.empty(); }
 
+  /** @brief Return true if texture coordinates are present. */
   bool has_uvs() const { return !m_uvs.empty(); }
 
+  /** @brief Return true if skeletal skinning weights/joints are present. */
   bool has_skinning() const { return !m_skin_vertices.empty(); }
 
+  /** @brief Return true if morph target deltas are present. */
   bool has_morphs() const { return !m_morph_targets.empty(); }
 
+  /** @brief Return true if the primitive has skinning or morph targets. */
   bool is_dynamic() const { return has_skinning() || has_morphs(); }
 
+  /** @brief Return the number of morph targets on this primitive. */
   uint32_t morph_target_count() const { return static_cast<uint32_t>(m_morph_targets.size()); }
 
+  /** @brief Return the local-space AABB computed during process(). */
   const AABB &aabb() const { return m_aabb; }
 
+  /** @brief Return meshoptimizer before/after metrics. */
   const GeometryOptimizationStats &optimization_stats() const { return m_opt_stats; }
 
+  /** @brief Return meshlet and cluster DAG statistics. */
   const MeshletStats &meshlet_stats() const { return m_meshlet_stats; }
 
+  /** @brief Print vertex/triangle optimization metrics to stdout. */
   static void print_optimization_stats(const GeometryOptimizationStats &stats, const char* label = "Geometry", std::size_t primitive_count = 1);
+
+  /** @brief Print shadow index deduplication metrics to stdout. */
   static void print_shadow_index_stats(const ShadowIndexStats &stats, const char* label = "Shadow indices", std::size_t primitive_count = 1);
+
+  /** @brief Print meshlet and DAG cluster metrics to stdout. */
   static void print_meshlet_stats(const MeshletStats &stats, const char* label = "Meshlets", std::size_t primitive_count = 1);
 
   const std::vector<LodRange> &lods() const { return m_lods; }
@@ -269,29 +292,52 @@ public:
 
   uint32_t cluster_index_count() const { return static_cast<uint32_t>(m_cluster_indices.size()); }
 
-  // Pure CPU packing & export into caller-provided buffers
+  /** @brief Pack processed vertices into interleaved PackedVertex structs at @p dst. */
   void pack_interleaved_vertices(PackedVertex* dst) const;
+
+  /** @brief Copy vertex positions into @p dst. */
   void export_positions(vec3* dst) const;
+
+  /** @brief Copy indices for @p lod into @p dst, adding @p vertex_offset to each index. */
   void export_indices(index_t* dst, uint32_t vertex_offset = 0, uint32_t lod = 0) const;
+
+  /** @brief Generate and export position-only (or UV-preserving) shadow indices into @p dst. */
   void export_shadow_indices(index_t* dst, bool preserve_uvs = false, uint32_t lod = 0, ShadowIndexStats* stats_out = nullptr) const;
+
+  /** @brief Export packed VertexAttributes (UV, normal, tangent) into @p dst. */
   void export_vertex_attributes(VertexAttributes* dst) const;
+
+  /** @brief Export cluster-local triangle index buffer into @p dst. */
   void export_cluster_indices(index_t* dst) const;
+
+  /** @brief Export GpuCluster descriptors into @p dst with global buffer offsets and IDs. */
   void export_gpu_clusters(GpuCluster* dst, uint32_t base_index_offset, uint32_t base_vertex_offset, uint32_t instance_id, uint32_t alpha_mode,
                            uint32_t first_cluster_id) const;
+
+  /** @brief Copy remapped SkinVertex entries into @p dst. */
   void export_skin_vertices(SkinVertex* dst) const;
+
+  /** @brief Copy remapped MorphDelta arrays (target-major) into @p dst. */
   void export_morph_deltas(MorphDelta* dst) const;
 
-  // Explicit CPU buffer cleanup (never invoked automatically on GPU upload)
+  /** @brief Clear all CPU buffers and reset AABB and optimization statistics. */
   void clear();
+
+  /** @brief Release CPU vertex/index/cluster vectors while keeping metadata. */
   void release_cpu_buffers();
 
 private:
+  /** @brief Generate sequential indices when the input primitive is non-indexed. */
   void pass_normalize_indices();
+  /** @brief Bake @p transform and @p normal_transform into vertex positions, normals, and tangents. */
   void pass_apply_transforms(const mat4 &transform, const mat3 &normal_transform);
+  /** @brief Compute local-space AABB from current positions. */
   void pass_compute_aabb();
 
   // Attribute generation & optimization passes
+  /** @brief Generate smooth or flat per-vertex normals. */
   void pass_generate_normals(bool flat_normals);
+  /** @brief Generate MikkTSpace tangents on unindexed corners and re-weld streams. */
   void pass_generate_tangents();
   void pass_weld_vertices();
   void pass_filter_triangles();

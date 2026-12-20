@@ -14,6 +14,7 @@
 namespace Vroum3d::Pbr
 {
 
+/** @brief Interleaved GPU vertex format (28 bytes) with A2B10G10R10_SNORM packed normal and tangent. */
 struct PackedVertex
 {
   using vec2 = Vroum3d::Math::vec2;
@@ -57,7 +58,7 @@ struct SceneStats
 
 using geometry_index_t = std::uint32_t;
 
-// 112-byte (7 x vec4) GPU cluster descriptor, identical layout under GLSL std430 and scalar
+/** @brief 112-byte (7 x vec4) GPU cluster descriptor, identical layout under GLSL std430 and scalar. */
 struct GpuCluster
 {
   Vroum3d::Math::vec3 cull_center;
@@ -88,6 +89,7 @@ struct GpuCluster
 
 static_assert(sizeof(GpuCluster) == 112);
 
+/** @brief Indirection entry pairing a GPU cluster with a scene primitive instance for compute culling. */
 struct ClusterInstancePair
 {
   uint32_t cluster_id = 0;
@@ -96,6 +98,7 @@ struct ClusterInstancePair
 
 static_assert(sizeof(ClusterInstancePair) == 8);
 
+/** @brief Per-vertex skeletal skinning weights and up to 4 joint indices. */
 struct SkinVertex
 {
   std::array<uint32_t, 4> joints{0, 0, 0, 0};
@@ -104,6 +107,7 @@ struct SkinVertex
 
 static_assert(sizeof(SkinVertex) == 32);
 
+/** @brief Per-vertex morph target delta (position, normal, tangent) stored in GLSL scalar layout. */
 struct MorphDelta
 {
   Vroum3d::Math::vec3 pos{0.0f, 0.0f, 0.0f};
