@@ -43,9 +43,13 @@ public:
 
   void flush() { m_allocator->flush(m_mem); }
 
+  void flush(VkDeviceSize offset, VkDeviceSize size) { m_allocator->flush(m_mem, offset, size); }
+
   void unmap() { m_allocator->unmap(m_mem); }
 
   void invalidate() { m_allocator->invalidate(m_mem); }
+
+  void invalidate(VkDeviceSize offset, VkDeviceSize size) { m_allocator->invalidate(m_mem, offset, size); }
 
 protected:
   Allocator* m_allocator;

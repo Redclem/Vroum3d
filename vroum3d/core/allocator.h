@@ -204,9 +204,11 @@ private:
 
   // Flush post check
   void flush_inner(block_ptr_t b);
+  void flush_range_inner(block_ptr_t b, VkDeviceSize offset, VkDeviceSize size);
 
   // Invalidate post check
   void invalidate_inner(block_ptr_t b);
+  void invalidate_range_inner(block_ptr_t b, VkDeviceSize offset, VkDeviceSize size);
 
   // Remove block from list of free blocks of its pool
   void remove_free_list(block_ptr_t removed);
@@ -292,6 +294,15 @@ public:
     flush_inner(block);
   }
 
+  /** Flush a sub-range of mapped memory.
+   * Already checks if memory is coherent to avoid superfluous API calls.*/
+  void flush(block_ptr_t block, VkDeviceSize offset, VkDeviceSize size)
+  {
+    if(block->device_memory_block->coherent) return;
+
+    flush_range_inner(block, offset, size);
+  }
+
   /** Map memory block to host memory (or compute pointer from already mapped) */
   char* map(block_ptr_t block);
 
@@ -304,6 +315,14 @@ public:
   {
     if(block->device_memory_block->coherent) return;
     invalidate_inner(block);
+  }
+
+  /** Invalidate a sub-range of mapped memory.
+   * Already checks if memory is coherent to avoid superfluous API calls.*/
+  void invalidate(block_ptr_t block, VkDeviceSize offset, VkDeviceSize size)
+  {
+    if(block->device_memory_block->coherent) return;
+    invalidate_range_inner(block, offset, size);
   }
 
   /** Owned memory handle, non copyable. Ensures unique ownership of memory handle and no duplication
@@ -360,7 +379,11 @@ public:
 
   void flush(const owned_memory_t &b) { flush(b.base()); }
 
+  void flush(const owned_memory_t &b, VkDeviceSize offset, VkDeviceSize size) { flush(b.base(), offset, size); }
+
   void invalidate(const owned_memory_t &b) { invalidate(b.base()); }
+
+  void invalidate(const owned_memory_t &b, VkDeviceSize offset, VkDeviceSize size) { invalidate(b.base(), offset, size); }
 
   // Free memory
   void free(allocated_memory_t am)

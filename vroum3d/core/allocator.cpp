@@ -518,14 +518,23 @@ void Allocator::unmap(block_ptr_t block)
 
 void Allocator::flush_inner(block_ptr_t block)
 {
+  flush_range_inner(block, 0, block->size);
+}
+
+void Allocator::flush_range_inner(block_ptr_t block, VkDeviceSize offset, VkDeviceSize size)
+{
+  offset = std::min(offset, block->size);
+  size = std::min(size, block->size - offset);
+  if(size == 0)
+    return;
+
   auto atom_mask = m_nonCoherentAtomSize - 1;
   auto inv_atom_mask = ~atom_mask;
 
-  VkDeviceSize flush_len = block->size + (block->offset & atom_mask);
-  VkDeviceSize flush_ofs = block->offset & inv_atom_mask;
-
-  if(flush_len & atom_mask)
-    flush_len = (flush_len & inv_atom_mask) + m_nonCoherentAtomSize;
+  VkDeviceSize abs_ofs = block->offset + offset;
+  VkDeviceSize flush_ofs = abs_ofs & inv_atom_mask;
+  VkDeviceSize flush_end = (abs_ofs + size + atom_mask) & inv_atom_mask;
+  VkDeviceSize flush_len = flush_end - flush_ofs;
 
   VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, block->mem_handle, flush_ofs, flush_len};
 
@@ -534,14 +543,23 @@ void Allocator::flush_inner(block_ptr_t block)
 
 void Allocator::invalidate_inner(block_ptr_t block)
 {
+  invalidate_range_inner(block, 0, block->size);
+}
+
+void Allocator::invalidate_range_inner(block_ptr_t block, VkDeviceSize offset, VkDeviceSize size)
+{
+  offset = std::min(offset, block->size);
+  size = std::min(size, block->size - offset);
+  if(size == 0)
+    return;
+
   auto atom_mask = m_nonCoherentAtomSize - 1;
   auto inv_atom_mask = ~atom_mask;
 
-  VkDeviceSize invalidate_len = block->size + (block->offset & atom_mask);
-  VkDeviceSize invalidate_ofs = block->offset & inv_atom_mask;
-
-  if(invalidate_len & atom_mask)
-    invalidate_len = (invalidate_len & inv_atom_mask) + m_nonCoherentAtomSize;
+  VkDeviceSize abs_ofs = block->offset + offset;
+  VkDeviceSize invalidate_ofs = abs_ofs & inv_atom_mask;
+  VkDeviceSize invalidate_end = (abs_ofs + size + atom_mask) & inv_atom_mask;
+  VkDeviceSize invalidate_len = invalidate_end - invalidate_ofs;
 
   VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, block->mem_handle, invalidate_ofs, invalidate_len};
 

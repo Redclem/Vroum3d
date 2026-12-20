@@ -41,7 +41,8 @@ PbrRenderer::PbrRenderer(DisplayInstance &instance, PipelineResource &pr) :
   m_instance(&instance), m_pipe_res(&pr), m_opaque_pipe(pr), m_blend_pipe(pr), m_cull_pipe(pr, Compute::PipelineInformation(pr, "cluster_cull.comp.spv")),
   m_hiz_pipe(pr, Compute::PipelineInformation(pr, "hiz_reduce.comp.spv")),
   m_skin_morph_pipe(pr, Compute::PipelineInformation(pr, "skin_morph.comp.spv")), m_shadow_pipe(pr), m_shadow_pipe_alpha(pr),
-  m_dummy_ssbo(instance), m_dummy_image(instance), m_hiz_image(instance), m_frames{FrameData(instance), FrameData(instance)}
+  m_dummy_ssbo(instance), m_shared_host_buf(instance), m_shared_dynamic_host_buf(instance), m_shared_deformed_buf(instance), m_dummy_image(instance),
+  m_hiz_image(instance)
 {
   m_lights = ShadowMapManager::default_lights();
 }
@@ -118,39 +119,51 @@ void PbrRenderer::init(uint32_t max_instances, uint32_t max_cluster_pairs, uint3
   create_dummy_resources();
   create_shared_descriptor_pool();
 
-  const VkDeviceSize light_buf_size = sizeof(uint32_t) + sizeof(vec3) + std::max(1u, max_lights) * sizeof(GltfPipeline::Light);
+  VkPhysicalDeviceProperties dev_props{};
+  vkGetPhysicalDeviceProperties(m_instance->pdev(), &dev_props);
+  m_buffer_align = std::max<VkDeviceSize>({16u, dev_props.limits.minStorageBufferOffsetAlignment, dev_props.limits.minUniformBufferOffsetAlignment});
+  auto align_up = [this](VkDeviceSize sz) -> VkDeviceSize { return (sz + m_buffer_align - 1) & ~(m_buffer_align - 1); };
+
+  m_light_buf_size = sizeof(uint32_t) + sizeof(vec3) + std::max(1u, max_lights) * sizeof(GltfPipeline::Light);
 
   m_dummy_ssbo.create_buffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-  const VkDeviceSize inst_size = std::max(1u, max_instances) * sizeof(GltfPipeline::InstanceData);
-  const VkDeviceSize deform_task_size = 4096 * sizeof(DeformTask);
-  const VkDeviceSize joint_mat_size = 4096 * sizeof(mat4);
-  const VkDeviceSize active_morph_size = 8192 * sizeof(ActiveMorph);
-  const VkDeviceSize deformed_vert_size = 65536 * sizeof(PackedVertex);
+  m_inst_buf_size = std::max(1u, max_instances) * sizeof(GltfPipeline::InstanceData);
+  m_deform_task_buf_size = 4096 * sizeof(DeformTask);
+  m_joint_mat_buf_size = 4096 * sizeof(mat4);
+  m_active_morph_buf_size = 8192 * sizeof(ActiveMorph);
+  m_deformed_vert_buf_size = 65536 * sizeof(PackedVertex);
+
+  VkDeviceSize host_cursor = 0;
+  for(auto &f: m_frames)
+  {
+    f.uniform_ofs = host_cursor;
+    host_cursor += align_up(sizeof(GltfPipeline::Uniform));
+
+    f.light_ofs = host_cursor;
+    host_cursor += align_up(m_light_buf_size);
+
+    f.instance_ofs = host_cursor;
+    host_cursor += align_up(m_inst_buf_size);
+
+    f.dynamic_prepared = false;
+  }
+
+  m_shared_host_buf.create_buffer(host_cursor, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_buffer_align);
+  m_shared_host_ptr = m_shared_host_buf.map();
+  m_dynamic_buffers_ready = false;
 
   for(auto &f: m_frames)
   {
-    f.uniform_buf.create_buffer(sizeof(GltfPipeline::Uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    f.light_buf.create_buffer(light_buf_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    f.instance_buf.create_buffer(inst_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    f.deform_task_buf.create_buffer(deform_task_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    f.joint_matrix_buf.create_buffer(joint_mat_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    f.active_morph_buf.create_buffer(active_morph_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    f.deformed_vertex_buf.create_buffer(deformed_vert_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    f.dynamic_prepared = false;
-
     f.shadow_set0 = m_desc_pool->allocate_descriptor_set(m_shadow_pipe.descriptor_set_layout(0));
     f.shadow_alpha_set0 = m_desc_pool->allocate_descriptor_set(m_shadow_pipe_alpha.descriptor_set_layout(0));
 
     using namespace UpdateDescriptorSet;
     update_descriptor_sets(
       m_instance->device(),
-      WriteBuffers<>({f.shadow_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.light_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({f.shadow_alpha_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.light_buf.buffer(), 0, VK_WHOLE_SIZE}}));
+      WriteBuffers<>({f.shadow_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_shared_host_buf.buffer(), f.light_ofs, m_light_buf_size}}),
+      WriteBuffers<>({f.shadow_alpha_set0, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_shared_host_buf.buffer(), f.light_ofs, m_light_buf_size}}));
   }
 
   set_lights(m_lights, m_ambient);
@@ -207,6 +220,48 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
   const VkDeviceSize cand_size = std::max(1u, m_max_cluster_pairs) * sizeof(uint32_t);
 
   VkImageView hiz_view = m_hiz_image.image() != VK_NULL_HANDLE ? m_hiz_image.view() : m_dummy_image.view();
+  auto align_up = [this](VkDeviceSize sz) -> VkDeviceSize { return (sz + m_buffer_align - 1) & ~(m_buffer_align - 1); };
+
+  VkDeviceSize asset_host_cursor = 0;
+  VkDeviceSize asset_dev_cursor = 0;
+  for(uint32_t frame = 0; frame < n_frames; ++frame)
+  {
+    auto &af = ad.frames[frame];
+
+    af.cull_uniform_ofs = asset_host_cursor;
+    asset_host_cursor += align_up(sizeof(CullUniform));
+    af.cull_uniform_p2_ofs = asset_host_cursor;
+    asset_host_cursor += align_up(sizeof(CullUniform));
+    af.pair_ofs = asset_host_cursor;
+    asset_host_cursor += align_up(pair_size);
+
+    af.draw_count_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(sizeof(uint32_t));
+    af.blend_draw_count_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(sizeof(uint32_t));
+    af.candidate_count_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(sizeof(uint32_t));
+    af.p1_clear_size = af.candidate_count_ofs + sizeof(uint32_t) - af.draw_count_ofs;
+    af.p2_clear_size = af.blend_draw_count_ofs + sizeof(uint32_t) - af.draw_count_ofs;
+
+    af.visible_draw_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(vis_size);
+    af.indirect_draw_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(indirect_size);
+    af.blend_indirect_draw_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(indirect_size);
+    af.blend_key_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(key_size);
+    af.candidate_ofs = asset_dev_cursor;
+    asset_dev_cursor += align_up(cand_size);
+  }
+
+  ad.host_buf.create_buffer(asset_host_cursor, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_buffer_align);
+  ad.host_ptr = ad.host_buf.map();
+  ad.device_buf.create_buffer(asset_dev_cursor,
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_buffer_align);
 
   using namespace UpdateDescriptorSet;
 
@@ -215,27 +270,6 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
     auto &f = m_frames[frame];
     auto &af = ad.frames[frame];
 
-    af.cull_uniform_buf.create_buffer(sizeof(CullUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.cull_uniform_p2_buf.create_buffer(sizeof(CullUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.pair_buf.create_buffer(pair_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.visible_draw_buf.create_buffer(vis_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.draw_count_buf.create_buffer(sizeof(uint32_t),
-                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.indirect_draw_buf.create_buffer(indirect_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.blend_draw_count_buf.create_buffer(sizeof(uint32_t),
-                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.blend_indirect_draw_buf.create_buffer(indirect_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.blend_key_buf.create_buffer(key_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.candidate_count_buf.create_buffer(sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    af.candidate_buf.create_buffer(cand_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-
     af.pbr_set0 = ad.desc_pool->allocate_descriptor_set(m_opaque_pipe.descriptor_set_layout(0), n_smaps);
     af.cull_set = ad.desc_pool->allocate_descriptor_set(m_cull_pipe.descriptor_set_layout(0));
     af.cull_set_p2 = ad.desc_pool->allocate_descriptor_set(m_cull_pipe.descriptor_set_layout(0));
@@ -243,26 +277,26 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
     af.pbr_set3 = ad.desc_pool->allocate_descriptor_set(m_opaque_pipe.descriptor_set_layout(3));
     af.shadow_set1 = ad.desc_pool->allocate_descriptor_set(m_shadow_pipe.descriptor_set_layout(1));
 
-    auto write_cull_set = [&](VkDescriptorSet ds, VkBuffer uniform_buf) {
+    auto write_cull_set = [&](VkDescriptorSet ds, VkDeviceSize uniform_ofs) {
       update_descriptor_sets(
-        m_instance->device(), WriteBuffers<>({ds, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+        m_instance->device(), WriteBuffers<>({ds, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_shared_host_buf.buffer(), f.instance_ofs, m_inst_buf_size}}),
         WriteBuffers<>({ds, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.cluster_offset(), VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.draw_count_buf.buffer(), 0, sizeof(uint32_t)}}),
-        WriteBuffers<>({ds, 3, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.indirect_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.visible_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 5, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{uniform_buf, 0, sizeof(CullUniform)}}),
+        WriteBuffers<>({ds, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.draw_count_ofs, sizeof(uint32_t)}}),
+        WriteBuffers<>({ds, 3, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.indirect_draw_ofs, indirect_size}}),
+        WriteBuffers<>({ds, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.visible_draw_ofs, vis_size}}),
+        WriteBuffers<>({ds, 5, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{ad.host_buf.buffer(), uniform_ofs, sizeof(CullUniform)}}),
         WriteImages<>({ds, 6, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, {{VK_NULL_HANDLE, hiz_view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}),
         WriteImages<>({ds, 7, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{m_dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
-        WriteBuffers<>({ds, 8, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.candidate_count_buf.buffer(), 0, sizeof(uint32_t)}}),
-        WriteBuffers<>({ds, 9, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.candidate_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 10, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t)}}),
-        WriteBuffers<>({ds, 11, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.blend_indirect_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 12, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.blend_key_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-        WriteBuffers<>({ds, 13, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.pair_buf.buffer(), 0, VK_WHOLE_SIZE}}));
+        WriteBuffers<>({ds, 8, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.candidate_count_ofs, sizeof(uint32_t)}}),
+        WriteBuffers<>({ds, 9, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.candidate_ofs, cand_size}}),
+        WriteBuffers<>({ds, 10, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.blend_draw_count_ofs, sizeof(uint32_t)}}),
+        WriteBuffers<>({ds, 11, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.blend_indirect_draw_ofs, indirect_size}}),
+        WriteBuffers<>({ds, 12, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.blend_key_ofs, key_size}}),
+        WriteBuffers<>({ds, 13, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.host_buf.buffer(), af.pair_ofs, pair_size}}));
     };
 
-    write_cull_set(af.cull_set, af.cull_uniform_buf.buffer());
-    write_cull_set(af.cull_set_p2, af.cull_uniform_p2_buf.buffer());
+    write_cull_set(af.cull_set, af.cull_uniform_ofs);
+    write_cull_set(af.cull_set_p2, af.cull_uniform_p2_ofs);
 
     auto shadow_infos = m_shadow_mgr.image_infos();
     const bool has_shadows = m_shadows_bound && !shadow_infos.empty();
@@ -277,25 +311,84 @@ void PbrRenderer::register_asset(const ModelAsset &asset)
 
     update_descriptor_sets(
       m_instance->device(),
-      WriteBuffers<>({af.pbr_set0, 0, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{f.uniform_buf.buffer(), 0, sizeof(GltfPipeline::Uniform)}}),
-      WriteBuffers<>({af.pbr_set0, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.light_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.pbr_set0, 0, 0}, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {{m_shared_host_buf.buffer(), f.uniform_ofs, sizeof(GltfPipeline::Uniform)}}),
+      WriteBuffers<>({af.pbr_set0, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_shared_host_buf.buffer(), f.light_ofs, m_light_buf_size}}),
       WriteImages<>({af.pbr_set0, 2, 0}, VK_DESCRIPTOR_TYPE_SAMPLER, {{shadow_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}}),
       WriteImages<>({af.pbr_set0, 3, 0}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, smap_infos),
-      WriteBuffers<>({af.pbr_set0, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{af.visible_draw_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.pbr_set0, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{ad.device_buf.buffer(), af.visible_draw_ofs, vis_size}}),
       WriteBuffers<>({af.skin_morph_set, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.vertex_offset(), VK_WHOLE_SIZE}}),
       WriteBuffers<>({af.skin_morph_set, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{skin_buf, skin_ofs, VK_WHOLE_SIZE}}),
       WriteBuffers<>({af.skin_morph_set, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{morph_buf, morph_ofs, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.skin_morph_set, 3, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deform_task_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.skin_morph_set, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.joint_matrix_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.skin_morph_set, 5, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.active_morph_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.skin_morph_set, 6, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deformed_vertex_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.pbr_set3, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
+      WriteBuffers<>({af.pbr_set3, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_shared_host_buf.buffer(), f.instance_ofs, m_inst_buf_size}}),
       WriteBuffers<>({af.pbr_set3, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.pbr_set3, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deformed_vertex_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.shadow_set1, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.instance_buf.buffer(), 0, VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.shadow_set1, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}),
-      WriteBuffers<>({af.shadow_set1, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{f.deformed_vertex_buf.buffer(), 0, VK_WHOLE_SIZE}}));
+      WriteBuffers<>({af.shadow_set1, 0, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{m_shared_host_buf.buffer(), f.instance_ofs, m_inst_buf_size}}),
+      WriteBuffers<>({af.shadow_set1, 1, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{asset.buffer(), asset.material_offset(), VK_WHOLE_SIZE}}));
   }
+  write_dynamic_descriptors(asset, ad);
+}
+
+void PbrRenderer::write_dynamic_descriptors(const ModelAsset &asset, AssetData &ad)
+{
+  (void)asset;
+  using namespace UpdateDescriptorSet;
+  const uint32_t n_frames = Instance::c_frames_in_flight;
+  for(uint32_t frame = 0; frame < n_frames; ++frame)
+  {
+    const auto &f = m_frames[frame];
+    auto &af = ad.frames[frame];
+
+    VkBuffer dyn_host_buf = m_dynamic_buffers_ready ? m_shared_dynamic_host_buf.buffer() : m_dummy_ssbo.buffer();
+    VkBuffer deformed_buf = m_dynamic_buffers_ready ? m_shared_deformed_buf.buffer() : m_dummy_ssbo.buffer();
+    VkDeviceSize task_ofs = m_dynamic_buffers_ready ? f.deform_task_ofs : 0;
+    VkDeviceSize task_sz = m_dynamic_buffers_ready ? m_deform_task_buf_size : 64;
+    VkDeviceSize joint_ofs = m_dynamic_buffers_ready ? f.joint_matrix_ofs : 0;
+    VkDeviceSize joint_sz = m_dynamic_buffers_ready ? m_joint_mat_buf_size : 64;
+    VkDeviceSize morph_ofs = m_dynamic_buffers_ready ? f.active_morph_ofs : 0;
+    VkDeviceSize morph_sz = m_dynamic_buffers_ready ? m_active_morph_buf_size : 64;
+    VkDeviceSize def_ofs = m_dynamic_buffers_ready ? f.deformed_vertex_ofs : 0;
+    VkDeviceSize def_sz = m_dynamic_buffers_ready ? m_deformed_vert_buf_size : 64;
+
+    update_descriptor_sets(
+      m_instance->device(),
+      WriteBuffers<>({af.skin_morph_set, 3, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{dyn_host_buf, task_ofs, task_sz}}),
+      WriteBuffers<>({af.skin_morph_set, 4, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{dyn_host_buf, joint_ofs, joint_sz}}),
+      WriteBuffers<>({af.skin_morph_set, 5, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{dyn_host_buf, morph_ofs, morph_sz}}),
+      WriteBuffers<>({af.skin_morph_set, 6, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{deformed_buf, def_ofs, def_sz}}),
+      WriteBuffers<>({af.pbr_set3, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{deformed_buf, def_ofs, def_sz}}),
+      WriteBuffers<>({af.shadow_set1, 2, 0}, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, {{deformed_buf, def_ofs, def_sz}}));
+  }
+}
+
+void PbrRenderer::ensure_dynamic_buffers()
+{
+  if(m_dynamic_buffers_ready)
+    return;
+
+  auto align_up = [this](VkDeviceSize sz) -> VkDeviceSize { return (sz + m_buffer_align - 1) & ~(m_buffer_align - 1); };
+  VkDeviceSize dyn_host_cursor = 0;
+  VkDeviceSize deformed_cursor = 0;
+  for(auto &f: m_frames)
+  {
+    f.deform_task_ofs = dyn_host_cursor;
+    dyn_host_cursor += align_up(m_deform_task_buf_size);
+
+    f.joint_matrix_ofs = dyn_host_cursor;
+    dyn_host_cursor += align_up(m_joint_mat_buf_size);
+
+    f.active_morph_ofs = dyn_host_cursor;
+    dyn_host_cursor += align_up(m_active_morph_buf_size);
+
+    f.deformed_vertex_ofs = deformed_cursor;
+    deformed_cursor += align_up(m_deformed_vert_buf_size);
+  }
+
+  m_shared_dynamic_host_buf.create_buffer(dyn_host_cursor, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_buffer_align);
+  m_shared_dynamic_host_ptr = m_shared_dynamic_host_buf.map();
+  m_shared_deformed_buf.create_buffer(deformed_cursor, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_buffer_align);
+  m_dynamic_buffers_ready = true;
+
+  for(auto &[asset, ad]: m_assets) write_dynamic_descriptors(*asset, ad);
 }
 
 void PbrRenderer::unregister_asset(const ModelAsset &asset)
@@ -348,6 +441,21 @@ void PbrRenderer::destroy()
 
   for(auto &f: m_frames) f.destroy();
 
+  if(m_shared_host_ptr)
+  {
+    m_shared_host_buf.unmap();
+    m_shared_host_ptr = nullptr;
+  }
+  m_shared_host_buf.destroy();
+  if(m_shared_dynamic_host_ptr)
+  {
+    m_shared_dynamic_host_buf.unmap();
+    m_shared_dynamic_host_ptr = nullptr;
+  }
+  m_shared_dynamic_host_buf.destroy();
+  m_shared_deformed_buf.destroy();
+  m_dynamic_buffers_ready = false;
+
   m_desc_pool.reset();
   destroy_hiz_resources();
   m_shadow_mgr.destroy(m_instance->device());
@@ -366,15 +474,15 @@ void PbrRenderer::set_lights(const std::vector<GltfPipeline::Light> &lights, con
   m_ambient = ambient;
 
   const uint32_t n = std::min(uint32_t(m_lights.size()), m_max_lights);
+  if(!m_shared_host_ptr)
+    return;
   for(auto &f: m_frames)
   {
-    if(!f.light_buf.buffer())
-      continue;
-    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(f.light_buf.map());
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_shared_host_ptr + f.light_ofs);
     ls->n_lights = n;
     ls->ambient = m_ambient;
     for(uint32_t i = 0; i < n; ++i) ls->lights[i] = m_lights[i];
-    f.light_buf.flush_unmap();
+    m_shared_host_buf.flush(f.light_ofs, m_light_buf_size);
   }
 }
 
@@ -428,9 +536,9 @@ void PbrRenderer::bake_static_shadows(PbrScene &scene)
   m_shadow_mgr.lights = m_lights;
   for(auto &f_item: m_frames)
   {
-    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(f_item.light_buf.map());
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_shared_host_ptr + f_item.light_ofs);
     m_shadow_mgr.setup_lights(ls, scene_aabb, m_ambient);
-    f_item.light_buf.flush_unmap();
+    m_shared_host_buf.flush(f_item.light_ofs, m_light_buf_size);
   }
 
   m_shadow_mgr.prepare_shadowmaps(*m_instance);
@@ -439,9 +547,9 @@ void PbrRenderer::bake_static_shadows(PbrScene &scene)
   const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);
   if(n_inst > 0)
   {
-    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(f.instance_buf.map());
+    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(m_shared_host_ptr + f.instance_ofs);
     scene.write_instance_data(inst_dst);
-    f.instance_buf.flush_unmap();
+    m_shared_host_buf.flush(f.instance_ofs, VkDeviceSize(n_inst) * sizeof(GltfPipeline::InstanceData));
   }
 
   auto bindings = build_shadow_bindings(scene, 0);
@@ -478,9 +586,9 @@ void PbrRenderer::render_dynamic_shadows(CommandBufferRef<> cmd_buf, PbrScene &s
   auto &f = m_frames[frame_idx];
 
   {
-    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(f.light_buf.map());
+    auto* ls = reinterpret_cast<GltfPipeline::LightStorage*>(m_shared_host_ptr + f.light_ofs);
     m_shadow_mgr.setup_lights(ls, scene_aabb, m_ambient);
-    f.light_buf.flush_unmap();
+    m_shared_host_buf.flush(f.light_ofs, m_light_buf_size);
   }
 
   prepare_dynamic_instances(cmd_buf, scene, frame_idx);
@@ -488,9 +596,9 @@ void PbrRenderer::render_dynamic_shadows(CommandBufferRef<> cmd_buf, PbrScene &s
   const uint32_t n_inst = std::min(scene.total_primitive_instances(), m_max_instances);
   if(n_inst > 0)
   {
-    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(f.instance_buf.map());
+    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(m_shared_host_ptr + f.instance_ofs);
     scene.write_instance_data(inst_dst, &f.deformed_offsets);
-    f.instance_buf.flush_unmap();
+    m_shared_host_buf.flush(f.instance_ofs, VkDeviceSize(n_inst) * sizeof(GltfPipeline::InstanceData));
   }
 
   auto bindings = build_shadow_bindings(scene, frame_idx);
@@ -829,47 +937,55 @@ void PbrRenderer::prepare_dynamic_instances(CommandBufferRef<> cmd_buf, PbrScene
     }
   }
 
-  if(!tasks.empty())
+  if(tasks.empty())
   {
-    {
-      auto* dst = reinterpret_cast<DeformTask*>(f.deform_task_buf.map());
-      std::memcpy(dst, tasks.data(), tasks.size() * sizeof(DeformTask));
-      f.deform_task_buf.flush_unmap();
-    }
-    if(!joint_matrices.empty())
-    {
-      auto* dst = reinterpret_cast<mat4*>(f.joint_matrix_buf.map());
-      std::memcpy(dst, joint_matrices.data(), joint_matrices.size() * sizeof(mat4));
-      f.joint_matrix_buf.flush_unmap();
-    }
-    if(!active_morphs.empty())
-    {
-      auto* dst = reinterpret_cast<ActiveMorph*>(f.active_morph_buf.map());
-      std::memcpy(dst, active_morphs.data(), active_morphs.size() * sizeof(ActiveMorph));
-      f.active_morph_buf.flush_unmap();
-    }
-
-    cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_COMPUTE, m_skin_morph_pipe.pipeline());
-    for(uint32_t i = 0; i < uint32_t(tasks.size()); ++i)
-    {
-      auto it = m_assets.find(task_assets[i]);
-      if(it == m_assets.end())
-        continue;
-      auto &af = it->second.frames[frame_idx];
-      cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_COMPUTE, m_skin_morph_pipe.layout(), 0, 1, &af.skin_morph_set, 0, nullptr);
-      cmd_buf.cmd(vkCmdPushConstants, m_skin_morph_pipe.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0u, uint32_t(sizeof(uint32_t)), &i);
-      cmd_buf.cmd(vkCmdDispatch, (tasks[i].vertex_count + 63u) / 64u, 1u, 1u);
-    }
-
-    VkMemoryBarrier2 skin_to_vert{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                                  nullptr,
-                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                  VK_ACCESS_2_SHADER_WRITE_BIT,
-                                  VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
-                                  VK_ACCESS_2_SHADER_READ_BIT};
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 1, &skin_to_vert, 0, nullptr, 0, nullptr};
-    cmd_buf.cmd(vkCmdPipelineBarrier2, &di);
+    f.dynamic_prepared = true;
+    return;
   }
+
+  ensure_dynamic_buffers();
+
+  {
+    const VkDeviceSize tasks_bytes = VkDeviceSize(tasks.size()) * sizeof(DeformTask);
+    auto* dst = reinterpret_cast<DeformTask*>(m_shared_dynamic_host_ptr + f.deform_task_ofs);
+    std::memcpy(dst, tasks.data(), tasks_bytes);
+    m_shared_dynamic_host_buf.flush(f.deform_task_ofs, tasks_bytes);
+  }
+  if(!joint_matrices.empty())
+  {
+    const VkDeviceSize joints_bytes = VkDeviceSize(joint_matrices.size()) * sizeof(mat4);
+    auto* dst = reinterpret_cast<mat4*>(m_shared_dynamic_host_ptr + f.joint_matrix_ofs);
+    std::memcpy(dst, joint_matrices.data(), joints_bytes);
+    m_shared_dynamic_host_buf.flush(f.joint_matrix_ofs, joints_bytes);
+  }
+  if(!active_morphs.empty())
+  {
+    const VkDeviceSize morphs_bytes = VkDeviceSize(active_morphs.size()) * sizeof(ActiveMorph);
+    auto* dst = reinterpret_cast<ActiveMorph*>(m_shared_dynamic_host_ptr + f.active_morph_ofs);
+    std::memcpy(dst, active_morphs.data(), morphs_bytes);
+    m_shared_dynamic_host_buf.flush(f.active_morph_ofs, morphs_bytes);
+  }
+
+  cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_COMPUTE, m_skin_morph_pipe.pipeline());
+  for(uint32_t i = 0; i < uint32_t(tasks.size()); ++i)
+  {
+    auto it = m_assets.find(task_assets[i]);
+    if(it == m_assets.end())
+      continue;
+    auto &af = it->second.frames[frame_idx];
+    cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_COMPUTE, m_skin_morph_pipe.layout(), 0, 1, &af.skin_morph_set, 0, nullptr);
+    cmd_buf.cmd(vkCmdPushConstants, m_skin_morph_pipe.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0u, uint32_t(sizeof(uint32_t)), &i);
+    cmd_buf.cmd(vkCmdDispatch, (tasks[i].vertex_count + 63u) / 64u, 1u, 1u);
+  }
+
+  VkMemoryBarrier2 skin_to_vert{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                nullptr,
+                                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                VK_ACCESS_2_SHADER_WRITE_BIT,
+                                VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                                VK_ACCESS_2_SHADER_READ_BIT};
+  VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 1, &skin_to_vert, 0, nullptr, 0, nullptr};
+  cmd_buf.cmd(vkCmdPipelineBarrier2, &di);
 
   f.dynamic_prepared = true;
 }
@@ -915,18 +1031,18 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
 
   // Upload shared Uniform & InstanceData
   {
-    auto* u = reinterpret_cast<GltfPipeline::Uniform*>(f.uniform_buf.map());
+    auto* u = reinterpret_cast<GltfPipeline::Uniform*>(m_shared_host_ptr + f.uniform_ofs);
     u->transform = view_proj;
     u->cam_pos = cam_pos;
     u->debug_mode = debug_mode;
-    f.uniform_buf.flush_unmap();
+    m_shared_host_buf.flush(f.uniform_ofs, sizeof(GltfPipeline::Uniform));
   }
 
   if(n_inst > 0)
   {
-    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(f.instance_buf.map());
+    auto* inst_dst = reinterpret_cast<GltfPipeline::InstanceData*>(m_shared_host_ptr + f.instance_ofs);
     scene.write_instance_data(inst_dst, &f.deformed_offsets);
-    f.instance_buf.flush_unmap();
+    m_shared_host_buf.flush(f.instance_ofs, VkDeviceSize(n_inst) * sizeof(GltfPipeline::InstanceData));
   }
 
   struct ActiveAsset
@@ -942,14 +1058,15 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
     auto it = m_assets.find(asset);
     if(it == m_assets.end())
       continue;
-    auto &af = it->second.frames[frame_idx];
+    auto &ad = it->second;
+    auto &af = ad.frames[frame_idx];
     uint32_t n_pairs = std::min(scene.total_cluster_pairs_for_asset(*asset), m_max_cluster_pairs);
     if(n_pairs > 0)
     {
-      auto* pair_dst = reinterpret_cast<ClusterInstancePair*>(af.pair_buf.map());
+      auto* pair_dst = reinterpret_cast<ClusterInstancePair*>(ad.host_ptr + af.pair_ofs);
       scene.write_cluster_instance_pairs_for_asset(*asset, pair_dst);
-      af.pair_buf.flush_unmap();
-      active_assets.push_back({asset, &it->second, n_pairs});
+      ad.host_buf.flush(af.pair_ofs, VkDeviceSize(n_pairs) * sizeof(ClusterInstancePair));
+      active_assets.push_back({asset, &ad, n_pairs});
     }
   }
 
@@ -958,9 +1075,10 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
 
   for(const auto &aa: active_assets)
   {
-    auto &af = aa.data->frames[frame_idx];
+    auto &ad = *aa.data;
+    auto &af = ad.frames[frame_idx];
     {
-      auto* cu = reinterpret_cast<CullUniform*>(af.cull_uniform_buf.map());
+      auto* cu = reinterpret_cast<CullUniform*>(ad.host_ptr + af.cull_uniform_ofs);
       extract_frustum_planes_reverse_z(view_proj, cu->frustum_planes);
       cu->hiz_view = m_prev_hiz_view;
       cu->proj_params = m_prev_proj_params;
@@ -974,12 +1092,12 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
       cu->hiz_height = m_hiz_h;
       cu->hiz_miplevels = m_hiz_mips;
       cu->phase = 0u;
-      af.cull_uniform_buf.flush_unmap();
+      ad.host_buf.flush(af.cull_uniform_ofs, sizeof(CullUniform));
     }
 
     if(run_hiz_cull)
     {
-      auto* cu2 = reinterpret_cast<CullUniform*>(af.cull_uniform_p2_buf.map());
+      auto* cu2 = reinterpret_cast<CullUniform*>(ad.host_ptr + af.cull_uniform_p2_ofs);
       extract_frustum_planes_reverse_z(view_proj, cu2->frustum_planes);
       cu2->hiz_view = view;
       cu2->proj_params = proj_params;
@@ -993,7 +1111,7 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
       cu2->hiz_height = m_hiz_h;
       cu2->hiz_miplevels = m_hiz_mips;
       cu2->phase = 1u;
-      af.cull_uniform_p2_buf.flush_unmap();
+      ad.host_buf.flush(af.cull_uniform_p2_ofs, sizeof(CullUniform));
     }
   }
 
@@ -1015,9 +1133,7 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
     for(const auto &aa: active_assets)
     {
       auto &af = aa.data->frames[frame_idx];
-      cmd_buf.cmd(vkCmdFillBuffer, af.draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
-      cmd_buf.cmd(vkCmdFillBuffer, af.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
-      cmd_buf.cmd(vkCmdFillBuffer, af.candidate_count_buf.buffer(), 0, sizeof(uint32_t), 0);
+      cmd_buf.cmd(vkCmdFillBuffer, aa.data->device_buf.buffer(), af.draw_count_ofs, af.p1_clear_size, 0);
     }
     cmd_buf.cmd(vkCmdPipelineBarrier2, &di_cull);
 
@@ -1049,12 +1165,12 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
       cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_opaque_pipe.layout(), 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
       cmd_buf.cmd(vkCmdBindVertexBuffers, 0, 1, &buf, &vofs);
       cmd_buf.cmd(vkCmdBindIndexBuffer, buf, aa.asset->cluster_index_offset(), VK_INDEX_TYPE_UINT32);
-      cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, af.indirect_draw_buf.buffer(), 0, af.draw_count_buf.buffer(), 0, aa.n_pairs,
+      cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, ad.device_buf.buffer(), af.indirect_draw_ofs, ad.device_buf.buffer(), af.draw_count_ofs, aa.n_pairs,
                   uint32_t(sizeof(VkDrawIndexedIndirectCommand)));
 
       cmd_buf.cmd(vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, m_blend_pipe.pipeline());
       cmd_buf.cmd(vkCmdBindDescriptorSets, VK_PIPELINE_BIND_POINT_GRAPHICS, m_blend_pipe.layout(), 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
-      cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, af.blend_indirect_draw_buf.buffer(), 0, af.blend_draw_count_buf.buffer(), 0, aa.n_pairs,
+      cmd_buf.cmd(vkCmdDrawIndexedIndirectCount, ad.device_buf.buffer(), af.blend_indirect_draw_ofs, ad.device_buf.buffer(), af.blend_draw_count_ofs, aa.n_pairs,
                   uint32_t(sizeof(VkDrawIndexedIndirectCommand)));
     }
   };
@@ -1092,8 +1208,7 @@ void PbrRenderer::render_internal(CommandBufferRef<> cmd_buf, PbrScene &scene, c
       for(const auto &aa: active_assets)
       {
         auto &af = aa.data->frames[frame_idx];
-        cmd_buf.cmd(vkCmdFillBuffer, af.draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
-        cmd_buf.cmd(vkCmdFillBuffer, af.blend_draw_count_buf.buffer(), 0, sizeof(uint32_t), 0);
+        cmd_buf.cmd(vkCmdFillBuffer, aa.data->device_buf.buffer(), af.draw_count_ofs, af.p2_clear_size, 0);
       }
       cmd_buf.cmd(vkCmdPipelineBarrier2, &di_cull);
 

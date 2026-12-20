@@ -185,33 +185,21 @@ private:
 
   struct FrameData
   {
-    FrameData(Core::Allocator &alloc) :
-      uniform_buf(alloc), light_buf(alloc), instance_buf(alloc), deform_task_buf(alloc), joint_matrix_buf(alloc), active_morph_buf(alloc),
-      deformed_vertex_buf(alloc)
-    {}
-
     void destroy()
     {
-      uniform_buf.destroy();
-      light_buf.destroy();
-      instance_buf.destroy();
-      deform_task_buf.destroy();
-      joint_matrix_buf.destroy();
-      active_morph_buf.destroy();
-      deformed_vertex_buf.destroy();
       deformed_offsets.clear();
       dynamic_prepared = false;
       shadow_set0 = VK_NULL_HANDLE;
       shadow_alpha_set0 = VK_NULL_HANDLE;
     }
 
-    Core::Buffer uniform_buf;
-    Core::Buffer light_buf;
-    Core::Buffer instance_buf;
-    Core::Buffer deform_task_buf;
-    Core::Buffer joint_matrix_buf;
-    Core::Buffer active_morph_buf;
-    Core::Buffer deformed_vertex_buf;
+    VkDeviceSize uniform_ofs = 0;
+    VkDeviceSize light_ofs = 0;
+    VkDeviceSize instance_ofs = 0;
+    VkDeviceSize deform_task_ofs = 0;
+    VkDeviceSize joint_matrix_ofs = 0;
+    VkDeviceSize active_morph_ofs = 0;
+    VkDeviceSize deformed_vertex_ofs = 0;
 
     std::vector<uint32_t> deformed_offsets;
     bool dynamic_prepared = false;
@@ -222,25 +210,8 @@ private:
 
   struct AssetFrameData
   {
-    AssetFrameData(Core::Allocator &alloc) :
-      cull_uniform_buf(alloc), cull_uniform_p2_buf(alloc), pair_buf(alloc), visible_draw_buf(alloc), draw_count_buf(alloc),
-      indirect_draw_buf(alloc), blend_draw_count_buf(alloc), blend_indirect_draw_buf(alloc), blend_key_buf(alloc),
-      candidate_count_buf(alloc), candidate_buf(alloc)
-    {}
-
     void destroy()
     {
-      cull_uniform_buf.destroy();
-      cull_uniform_p2_buf.destroy();
-      pair_buf.destroy();
-      visible_draw_buf.destroy();
-      draw_count_buf.destroy();
-      indirect_draw_buf.destroy();
-      blend_draw_count_buf.destroy();
-      blend_indirect_draw_buf.destroy();
-      blend_key_buf.destroy();
-      candidate_count_buf.destroy();
-      candidate_buf.destroy();
       pbr_set0 = VK_NULL_HANDLE;
       cull_set = VK_NULL_HANDLE;
       cull_set_p2 = VK_NULL_HANDLE;
@@ -249,17 +220,20 @@ private:
       shadow_set1 = VK_NULL_HANDLE;
     }
 
-    Core::Buffer cull_uniform_buf;
-    Core::Buffer cull_uniform_p2_buf;
-    Core::Buffer pair_buf;
-    Core::Buffer visible_draw_buf;
-    Core::Buffer draw_count_buf;
-    Core::Buffer indirect_draw_buf;
-    Core::Buffer blend_draw_count_buf;
-    Core::Buffer blend_indirect_draw_buf;
-    Core::Buffer blend_key_buf;
-    Core::Buffer candidate_count_buf;
-    Core::Buffer candidate_buf;
+    VkDeviceSize cull_uniform_ofs = 0;
+    VkDeviceSize cull_uniform_p2_ofs = 0;
+    VkDeviceSize pair_ofs = 0;
+
+    VkDeviceSize visible_draw_ofs = 0;
+    VkDeviceSize draw_count_ofs = 0;
+    VkDeviceSize blend_draw_count_ofs = 0;
+    VkDeviceSize candidate_count_ofs = 0;
+    VkDeviceSize p1_clear_size = 0;
+    VkDeviceSize p2_clear_size = 0;
+    VkDeviceSize indirect_draw_ofs = 0;
+    VkDeviceSize blend_indirect_draw_ofs = 0;
+    VkDeviceSize blend_key_ofs = 0;
+    VkDeviceSize candidate_ofs = 0;
 
     VkDescriptorSet pbr_set0 = VK_NULL_HANDLE;
     VkDescriptorSet cull_set = VK_NULL_HANDLE;
@@ -271,15 +245,26 @@ private:
 
   struct AssetData
   {
-    AssetData(Core::Allocator &alloc) : frames{AssetFrameData(alloc), AssetFrameData(alloc)} {}
+    AssetData(Core::Allocator &alloc) : host_buf(alloc), device_buf(alloc) {}
 
     void destroy()
     {
       for(auto &af: frames) af.destroy();
+      if(host_ptr)
+      {
+        host_buf.unmap();
+        host_ptr = nullptr;
+      }
+      host_buf.destroy();
+      device_buf.destroy();
       desc_pool.reset();
       pbr_set1 = VK_NULL_HANDLE;
       pbr_set2 = VK_NULL_HANDLE;
     }
+
+    Core::Buffer host_buf;
+    Core::Buffer device_buf;
+    char* host_ptr = nullptr;
 
     std::optional<Core::DescriptorPool> desc_pool;
     VkDescriptorSet pbr_set1 = VK_NULL_HANDLE;
@@ -338,6 +323,18 @@ private:
   void build_hiz_pyramid(Core::CommandBufferRef<> cmd_buf, uint32_t frame_idx, uint32_t viewport_w, uint32_t viewport_h);
 
   /**
+   * @brief Lazily allocate per-frame skinning/morph host and deformed vertex buffers and bind them across registered assets.
+   */
+  void ensure_dynamic_buffers();
+
+  /**
+   * @brief Update skin/morph and deformed vertex buffer descriptors for a single registered asset.
+   * @param asset Source ModelAsset.
+   * @param ad    Registered AssetData to update.
+   */
+  void write_dynamic_descriptors(const ModelAsset &asset, AssetData &ad);
+
+  /**
    * @brief Evaluate CPU skinning and morph target blending into per-frame deformed vertex buffers.
    * @param cmd_buf   Active command buffer.
    * @param scene     Scene containing animated/morphed instances.
@@ -391,6 +388,19 @@ private:
   CullConfig m_cull_config;
 
   Core::Buffer m_dummy_ssbo;
+  Core::Buffer m_shared_host_buf;
+  Core::Buffer m_shared_dynamic_host_buf;
+  Core::Buffer m_shared_deformed_buf;
+  char* m_shared_host_ptr = nullptr;
+  char* m_shared_dynamic_host_ptr = nullptr;
+  bool m_dynamic_buffers_ready = false;
+  VkDeviceSize m_buffer_align = 256;
+  VkDeviceSize m_light_buf_size = 0;
+  VkDeviceSize m_inst_buf_size = 0;
+  VkDeviceSize m_deform_task_buf_size = 0;
+  VkDeviceSize m_joint_mat_buf_size = 0;
+  VkDeviceSize m_active_morph_buf_size = 0;
+  VkDeviceSize m_deformed_vert_buf_size = 0;
 
   Core::ImageAndView m_dummy_image;
   VkHandle<VkSampler> m_dummy_sampler;
