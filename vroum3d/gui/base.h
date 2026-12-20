@@ -33,12 +33,16 @@ protected:
   bool m_visible = true;
 
 public:
+  /** @brief Return the next element in Base's intrusive registration list. */
   auto next_element() const { return m_next_element; }
 
+  /** @brief Assign the byte offset of this element's data within Base's GPU buffer. */
   void set_buffer_offset(VkDeviceSize offset) { m_buffer_offset = offset; }
 
+  /** @brief Construct an element bound to GUI manager @p base. */
   constexpr Element(Base* base) : m_base(base) {}
 
+  /** @brief Return the owning GUI Base instance. */
   Base* base() const { return m_base; }
 
   static constexpr VkDeviceSize c_buffer_size = 0;
@@ -71,8 +75,10 @@ public:
    * Should arrange child elements / elements contained */
   virtual void arrange();
 
+  /** @brief Return this element's assigned bounding rectangle in pixel coordinates. */
   const Rect &position() const { return m_position; }
 
+  /** @brief Set this element's bounding rectangle in pixel coordinates. */
   void set_position(const Rect &p) { m_position = p; }
 
   /** Record render commands in given struct
@@ -116,8 +122,10 @@ public:
     rd.points[9] = pts_inner[0];
   }
 
+  /** @brief Record a frame draw command into @p rc at @p offset with @p color. */
   static void frame_render(RenderCommands &rc, VkDeviceSize offset, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f}) { rc.fill(offset, 10, color); }
 
+  /** @brief Vertex payload for a 4-vertex triangle-strip filled rectangle. */
   struct RectRenderData
   { std::array<Point, 4> points; };
 
@@ -134,6 +142,7 @@ public:
     rd.points = {{pts[0], pts[1], pts[3], pts[2]}};
   }
 
+  /** @brief Record a filled rectangle draw command into @p rc at @p offset with @p color. */
   static void rect_render(RenderCommands &rc, VkDeviceSize offset, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f}) { rc.fill(offset, 4, color); }
 
   /**
@@ -233,8 +242,10 @@ public:
     if(n_glyphs) rc.text(offset, offset + n_glyphs * sizeof(GlyphData), n_glyphs * 5 - 1, set_index, color);
   }
 
+  /** @brief Set the parent element responsible for managing this element's layout. */
   void set_parent_element(Element* elem) { m_parent_element = elem; }
 
+  /** @brief Return the parent element, or nullptr if top-level. */
   Element* parent_element() const { return m_parent_element; }
 
   /** Call when size of element is changed or should be reevaluated (typically if child size changes) */
@@ -243,39 +254,60 @@ public:
     if(m_parent_element) m_parent_element->on_layout_change();
   }
 
+  /** @brief Return the highlight overlay color (alpha 0 disables highlight). */
   const Math::vec4 &highlight_color() const { return m_highlight_color; }
 
+  /** @brief Set the highlight overlay color (alpha 0 disables highlight). */
   void set_highlight_color(const Math::vec4 &c) { m_highlight_color = c; }
 
+  /** @brief Return true if this element can receive hover/click/scroll events. */
   virtual bool is_interactive() const { return false; }
 
+  /** @brief Return true if clicking this element should activate SDL text input focus. */
   virtual bool wants_text_input() const { return false; }
 
+  /** @brief Return the topmost interactive element at @p p, or nullptr if none. */
   virtual Element* hit_test(Point p) { return (m_visible && is_interactive() && m_position.contains(p)) ? this : nullptr; }
 
+  /** @brief Return true if this element equals @p target or contains it as a descendant. */
   virtual bool is_or_contains(const Element* target) const { return this == target; }
 
+  /** @brief Return an optional scissor rect used to clip child elements and highlight overlays. */
   virtual std::optional<Rect> child_clip_rect() const { return std::nullopt; }
 
+  /** @brief Return the rectangle covered by the hover highlight overlay. */
   virtual Rect highlight_rect() const { return m_position; }
 
+  /** @brief Handle an incoming GUI event.
+   *  @return True if the event was consumed. */
   virtual bool on_event(const Event &) { return false; }
 
+  /** @brief Return whether this element is currently visible. */
   bool visible() const { return m_visible; }
 
+  /** @brief Show or hide this element, clearing stale focus and notifying layout if changed. */
   void set_visible(bool v);
 
+  /** @brief Make this element visible. */
   void show() { set_visible(true); }
 
+  /** @brief Hide this element. */
   void hide() { set_visible(false); }
 
+  /** @brief Toggle visibility of this element. */
   void toggle() { set_visible(!m_visible); }
 
+  /** @brief Return true if this element is currently hovered by the cursor. */
   bool is_hovered() const;
+
+  /** @brief Return true if this element currently holds mouse button capture. */
   bool is_active() const;
+
+  /** @brief Return true if this element currently holds SDL text input focus. */
   bool is_text_focused() const;
 };
 
+/** @brief Central GUI manager owning Vulkan pipelines, GPU buffers, layers, popups, and input routing. */
 class Base : public AssignDestroy<Base> {
 public:
   struct Texture
@@ -345,33 +377,46 @@ private:
 public:
   ~Base() { destroy(); }
 
+  /** @brief Replace all layers with a single non-blocking root element. */
   void set_root_elem(Element* elem)
   {
     clear_layers();
     if(elem) m_layers.push_back({elem, false});
   }
 
+  /** @brief Append a root layer on top of existing layers.
+   *  @param elem Root element for this layer.
+   *  @param blocks_input If true, prevents pointer events from reaching lower layers when visible. */
   void add_layer(Element* elem, bool blocks_input = false)
   {
     if(elem) m_layers.push_back({elem, blocks_input});
   }
 
+  /** @brief Remove @p elem from the layer stack and clear any focus it held. */
   void remove_layer(Element* elem);
 
+  /** @brief Remove all layers and clear active/hovered/text focus. */
   void clear_layers();
 
+  /** @brief Wait for GPU work and release all Vulkan resources owned by Base. */
   void destroy();
 
+  /** @brief Return the associated DisplayInstance. */
   auto instance() const { return m_instance; }
 
+  /** @brief Return the default font atlas, or nullptr if not set. */
   font_ptr_t default_font() const { return m_default_font; }
 
+  /** @brief Construct the GUI manager and create graphics pipelines and command buffers. */
   Base(Core::DisplayInstance &inst, Core::PipelineResource &pr);
 
+  /** @brief Return the Vulkan logical device handle. */
   VkDevice device() const { return m_device; }
 
+  /** @brief Initialize all layers, load textures/fonts to GPU, allocate element buffers, and arrange layouts. */
   void init();
 
+  /** @brief Recompute positions and sizes for all layers to match the current window dimensions. */
   void arrange()
   {
     for(auto &layer: m_layers)
@@ -382,6 +427,7 @@ public:
     }
   }
 
+  /** @brief Register an element in Base's flat upload/buffer-allocation list. */
   void register_element(Element* elem)
   {
     elem->m_next_element = m_first_element;
@@ -397,6 +443,7 @@ public:
   texture_ptr_t require_texture(T &&pth)
   { return &m_textures.emplace(std::forward<T>(pth), Texture{}).first->second; }
 
+  /** @brief Declare a TrueType font to be loaded during init() and return its atlas handle. */
   template<typename Pth>
   font_ptr_t require_font(Pth &&pth)
   {
@@ -411,10 +458,12 @@ public:
     return &iter->second;
   }
 
+  /** @brief Require @p pth and set it as the default font for elements without an explicit font. */
   template<typename Pth>
   void set_default_font(Pth &&pth)
   { m_default_font = require_font(std::forward<Pth>(pth)); }
 
+  /** @brief Acquire the next swapchain image, record GUI draw commands, and submit/present. */
   void render();
 
   /** Upload element and highlight buffers for the current frame (CPU-only, call after acquire_next_image). */
@@ -423,27 +472,39 @@ public:
   /** Record GUI draw commands into an already-active render pass. */
   void record_draws(Core::CommandBufferRef<> cmd_buf);
 
+  /** @brief Return the element currently hovered by the cursor, or nullptr. */
   Element* hovered_elem() const { return m_hovered_elem; }
 
+  /** @brief Return the element currently capturing mouse button input, or nullptr. */
   Element* active_elem() const { return m_active_elem; }
 
+  /** @brief Return the element currently holding SDL text input focus, or nullptr. */
   Element* text_focus_elem() const { return m_text_focus_elem; }
 
+  /** @brief Set or clear the text-focused element, starting/stopping SDL text input as needed. */
   void set_text_focus(Element* elem);
 
+  /** @brief Clear text input focus and stop SDL text input. */
   void clear_text_focus() { set_text_focus(nullptr); }
 
+  /** @brief Return the currently open popup overlay element, or nullptr. */
   Element* popup_elem() const { return m_popup_elem; }
 
+  /** @brief Open a top-most popup overlay @p elem owned by @p owner. */
   void set_popup_elem(Element* elem, Element* owner = nullptr);
 
+  /** @brief Close the active popup overlay if one is open. */
   void close_popup() { set_popup_elem(nullptr, nullptr); }
 
+  /** @brief Process an SDL3 event, updating hover/focus/popup state and routing to target elements.
+   *  @return True if a GUI element consumed the event. */
   bool handle_event(const SDL_Event &ev);
 
+  /** @brief Clear hover, active, text-focus, or popup state if it belongs to @p elem or its subtree. */
   void on_element_hidden(const Element* elem);
 
 private:
+  /** @brief Hit-test popup and layers at @p pos and dispatch LoseFocus / AcquireFocus transitions. */
   void update_hovered_element(Point pos);
 
   struct StbiDeleter

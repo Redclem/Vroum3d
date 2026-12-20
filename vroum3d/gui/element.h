@@ -16,6 +16,7 @@
 namespace Vroum3d::Gui
 {
 
+/** @brief Bordered rectangular frame element with configurable thickness, outer margin, and color. */
 class Frame : public Element {
   px_t m_border, m_margin;
   Math::vec4 m_color = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -23,26 +24,33 @@ class Frame : public Element {
   using RenderData = FrameRenderData;
 
 public:
+  /** @brief Return the frame border thickness in pixels. */
   auto border() const { return m_border; }
 
+  /** @brief Return the outer margin in pixels. */
   auto margin() const { return m_margin; }
 
+  /** @brief Set border thickness and notify layout. */
   void set_border(px_t b)
   {
     m_border = b;
     on_layout_change();
   }
 
+  /** @brief Set outer margin and notify layout. */
   void set_margin(px_t m)
   {
     m_margin = m;
     on_layout_change();
   }
 
+  /** @brief Return the border color. */
   const Math::vec4 &color() const { return m_color; }
 
+  /** @brief Set the border color. */
   void set_color(const Math::vec4 &c) { m_color = c; }
 
+  /** @brief Construct a Frame with optional @p border, @p margin, and @p color. */
   Frame(Base* base, px_t border = 0, px_t margin = 0, const Math::vec4 &color = {0.0f, 0.0f, 0.0f, 1.0f}) :
     Element(base), m_border(border), m_margin(margin), m_color(color)
   {}
@@ -61,6 +69,7 @@ public:
   virtual Rect highlight_rect() const override { return Rect(position()).shrink(m_margin + m_border); }
 };
 
+/** @brief Textured quad element that aspect-fits an image inside its assigned bounds. */
 class Image : public Element {
   Math::vec2 m_texture_offset, m_texture_extent;
 
@@ -70,6 +79,7 @@ class Image : public Element {
   Base::texture_ptr_t m_texture;
 
 public:
+  /** @brief Construct an Image referencing texture at path @p pth (loaded during Base::init()). */
   Image(Base* base, const char* pth) : Element::Element(base), m_texture_offset(0.0f, 0.0f), m_texture_extent(1.0f, 1.0f), m_texture(base->require_texture(pth)) {}
 
   static constexpr VkDeviceSize c_buffer_size = sizeof(RenderData);
@@ -82,6 +92,7 @@ public:
   virtual void arrange() override;
 };
 
+/** @brief Single-line centered UTF-8 text element with configurable padding and color. */
 class Label : public Element {
 private:
   std::string m_text;
@@ -113,6 +124,7 @@ public:
     m_n_glyphs(Font::glyph_count(m_font ? &m_font->glyphs : nullptr, m_text)), m_max_glyphs(max_glyphs)
   {}
 
+  /** @brief Update the displayed text and notify layout. */
   template<typename Text>
   void set_text(Text &&t)
   {
@@ -120,12 +132,16 @@ public:
     on_layout_change();
   }
 
+  /** @brief Return the text color. */
   const Math::vec4 &color() const { return m_color; }
 
+  /** @brief Set the text color. */
   void set_color(const Math::vec4 &c) { m_color = c; }
 
+  /** @brief Return the inner padding around the text in pixels. */
   px_t padding() const { return m_padding; }
 
+  /** @brief Set inner padding around the text and notify layout. */
   void set_padding(px_t p)
   {
     m_padding = p;
@@ -148,8 +164,10 @@ public:
   }
 };
 
+/** @brief Grid layout container supporting per-cell alignment, margins, col/row spans, and row/column weights. */
 class Grid : public Element {
 public:
+  /** @brief Per-cell positioning, margin, and span options for Grid::add_element(). */
   struct PositionOptions
   {
     enum class Positionning : std::uint32_t
@@ -209,8 +227,10 @@ public:
   virtual Element* hit_test(Point p) override;
   virtual bool is_or_contains(const Element* target) const override;
 
+  /** @brief Recompute minimum column widths and row heights from child elements and weights. */
   void compute_min_dimensions();
 
+  /** @brief Set the stretch weight for column @p col (0 keeps minimum width; default is 1). */
   void set_col_weight(std::uint32_t col, float weight)
   {
     if(m_col_weights.size() <= col)
@@ -222,6 +242,7 @@ public:
     on_layout_change();
   }
 
+  /** @brief Set the stretch weight for row @p row (0 keeps minimum height; default is 1). */
   void set_row_weight(std::uint32_t row, float weight)
   {
     if(m_row_weights.size() <= row)
@@ -233,10 +254,13 @@ public:
     on_layout_change();
   }
 
+  /** @brief Return the stretch weight for column @p col (defaults to 1.0f). */
   float col_weight(std::uint32_t col) const { return col < m_col_weights.size() ? m_col_weights[col] : 1.0f; }
 
+  /** @brief Return the stretch weight for row @p row (defaults to 1.0f). */
   float row_weight(std::uint32_t row) const { return row < m_row_weights.size() ? m_row_weights[row] : 1.0f; }
 
+  /** @brief Insert @p elem at cell (@p col, @p row) with @p opts and bind its parent to this Grid. */
   grid_elements_t::iterator add_element(Element* elem, std::uint32_t col, std::uint32_t row, const PositionOptions &opts = PositionOptions{})
   {
     m_grid_elements.push_back(GridElement(elem, col, row, opts));
@@ -290,8 +314,10 @@ private:
   Extent m_min_size;
 };
 
+/** @brief Frame wrapper that insets a single child Element inside its border and margin. */
 class FramedElement : public Frame {
 public:
+  /** @brief Construct a FramedElement wrapping @p contained_elem and forwarding @p frame_args to Frame. */
   template<typename... FArgs>
   FramedElement(Base* b, Element* contained_elem, FArgs... frame_args) : Frame::Frame(b, std::forward<FArgs>(frame_args)...), m_contained_element(contained_elem)
   {
@@ -342,6 +368,7 @@ public:
 
   virtual bool on_event(const Event &ev) override;
 
+  /** @brief Set the click callback invoked when left mouse button is released inside the button. */
   void set_on_click(std::function<void()> cb) { m_on_click = std::move(cb); }
 
   virtual void on_layout_change() override
@@ -350,6 +377,7 @@ public:
     Frame::on_layout_change();
   }
 
+  /** @brief Update the button label text and notify layout. */
   template<typename Text>
   void set_text(Text &&t)
   {
@@ -357,16 +385,22 @@ public:
     on_layout_change();
   }
 
+  /** @brief Return the button background color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the button background color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the button label text color. */
   const Math::vec4 &text_color() const { return m_label.color(); }
 
+  /** @brief Set the button label text color. */
   void set_text_color(const Math::vec4 &c) { m_label.set_color(c); }
 
+  /** @brief Access the inner Label widget. */
   Label &label() { return m_label; }
 
+  /** @brief Access the inner Label widget (const). */
   const Label &label() const { return m_label; }
 
 private:
@@ -413,20 +447,28 @@ public:
     Frame::on_layout_change();
   }
 
+  /** @brief Return the current normalized fill ratio in [0, 1]. */
   float value() const { return m_value; }
 
+  /** @brief Set the fill ratio, clamped to [0, 1]. */
   void set_value(float v);
 
+  /** @brief Return the bar fill direction. */
   FillDirection direction() const { return m_direction; }
 
+  /** @brief Set the bar fill direction. */
   void set_direction(FillDirection dir) { m_direction = dir; }
 
+  /** @brief Return the unfilled background color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the unfilled background color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the filled portion color. */
   const Math::vec4 &fill_color() const { return m_fill_color; }
 
+  /** @brief Set the filled portion color. */
   void set_fill_color(const Math::vec4 &c) { m_fill_color = c; }
 
   const Math::vec4 &text_color() const { return m_label.color(); }
@@ -472,45 +514,63 @@ public:
 
   virtual bool on_event(const Event &ev) override;
 
+  /** @brief Return the current slider value. */
   float value() const { return m_value; }
 
+  /** @brief Set the slider value, clamped to [min_value(), max_value()]. */
   void set_value(float v);
 
+  /** @brief Return the minimum slider value. */
   float min_value() const { return m_min; }
 
+  /** @brief Return the maximum slider value. */
   float max_value() const { return m_max; }
 
+  /** @brief Set the allowed [min_val, max_val] range (swaps if inverted) and re-clamp value. */
   void set_range(float min_val, float max_val);
 
+  /** @brief Return the current value normalized to [0, 1]. */
   float normalized_value() const;
 
+  /** @brief Return the slider orientation (Horizontal or Vertical). */
   Orientation orientation() const { return m_orientation; }
 
+  /** @brief Set the slider orientation and notify layout. */
   void set_orientation(Orientation o)
   {
     m_orientation = o;
     on_layout_change();
   }
 
+  /** @brief Return the draggable thumb size along the slider axis in pixels. */
   px_t thumb_size() const { return m_thumb_size; }
 
+  /** @brief Set the draggable thumb size in pixels. */
   void set_thumb_size(px_t s) { m_thumb_size = s; }
 
+  /** @brief Return the slider track background color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the slider track background color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the active track fill color. */
   const Math::vec4 &fill_color() const { return m_fill_color; }
 
+  /** @brief Set the active track fill color. */
   void set_fill_color(const Math::vec4 &c) { m_fill_color = c; }
 
+  /** @brief Return the thumb color. */
   const Math::vec4 &thumb_color() const { return m_thumb_color; }
 
+  /** @brief Set the thumb color. */
   void set_thumb_color(const Math::vec4 &c) { m_thumb_color = c; }
 
+  /** @brief Set the callback invoked whenever the slider value changes via user input. */
   void set_on_change(std::function<void(float)> cb) { m_on_change = std::move(cb); }
 
 private:
+  /** @brief Update slider value from pointer coordinate @p p and invoke on_change if modified. */
   void update_from_point(Point p);
 
   float m_min = 0.0f, m_max = 1.0f, m_value = 0.0f;
@@ -582,24 +642,34 @@ public:
 
   virtual bool on_event(const Event &ev) override;
 
+  /** @brief Return whether the checkbox is currently checked. */
   bool checked() const { return m_checked; }
 
+  /** @brief Set the checked state without invoking the change callback. */
   void set_checked(bool c);
 
+  /** @brief Flip the checked state and invoke the change callback if set. */
   void toggle();
 
+  /** @brief Return the inner padding around the check indicator in pixels. */
   px_t check_padding() const { return m_check_padding; }
 
+  /** @brief Set the inner padding around the check indicator in pixels. */
   void set_check_padding(px_t p) { m_check_padding = p; }
 
+  /** @brief Return the checkbox background color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the checkbox background color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the inner check indicator color. */
   const Math::vec4 &check_color() const { return m_check_color; }
 
+  /** @brief Set the inner check indicator color. */
   void set_check_color(const Math::vec4 &c) { m_check_color = c; }
 
+  /** @brief Set the callback invoked when the checkbox is toggled by user click or toggle(). */
   void set_on_change(std::function<void(bool)> cb) { m_on_change = std::move(cb); }
 
 private:
@@ -646,8 +716,10 @@ public:
     Frame::on_layout_change();
   }
 
+  /** @brief Return the current text string. */
   const std::string &text() const { return m_text; }
 
+  /** @brief Replace the text, move the cursor to the end, and notify layout. */
   template<typename Text>
   void set_text(Text &&t)
   {
@@ -656,42 +728,61 @@ public:
     on_layout_change();
   }
 
+  /** @brief Return the horizontal text alignment (Left or Centered). */
   TextAlign text_align() const { return m_align; }
 
+  /** @brief Set the horizontal text alignment and notify layout. */
   void set_text_align(TextAlign align)
   {
     m_align = align;
     on_layout_change();
   }
 
+  /** @brief Return horizontal padding inside the frame in pixels. */
   px_t text_padding() const { return m_text_padding; }
 
+  /** @brief Set horizontal padding inside the frame and notify layout. */
   void set_text_padding(px_t p)
   {
     m_text_padding = p;
     on_layout_change();
   }
 
+  /** @brief Return the background fill color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the background fill color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the text color. */
   const Math::vec4 &text_color() const { return m_text_color; }
 
+  /** @brief Set the text color. */
   void set_text_color(const Math::vec4 &c) { m_text_color = c; }
 
+  /** @brief Return the text cursor color. */
   const Math::vec4 &cursor_color() const { return m_cursor_color; }
 
+  /** @brief Set the text cursor color. */
   void set_cursor_color(const Math::vec4 &c) { m_cursor_color = c; }
 
+  /** @brief Set the callback invoked whenever text is modified by user input. */
   void set_on_change(std::function<void(const std::string &)> cb) { m_on_change = std::move(cb); }
 
+  /** @brief Set the callback invoked when Return/Enter is pressed while focused. */
   void set_on_submit(std::function<void(const std::string &)> cb) { m_on_submit = std::move(cb); }
 
 private:
+  /** @brief Return the byte offset of the previous UTF-8 codepoint before @p pos. */
   std::size_t prev_utf8_pos(std::size_t pos) const;
+
+  /** @brief Return the byte offset of the next UTF-8 codepoint after @p pos. */
   std::size_t next_utf8_pos(std::size_t pos) const;
+
+  /** @brief Compute horizontal pixel advance from text origin to the current cursor byte offset. */
   float cursor_advance() const;
+
+  /** @brief Move the cursor to the closest glyph boundary for screen coordinate @p x. */
   void update_cursor_from_x(px_t x);
 
   std::string m_text;
@@ -747,8 +838,10 @@ public:
     Frame::on_layout_change();
   }
 
+  /** @brief Return the displayed multiline text string. */
   const std::string &text() const { return m_text; }
 
+  /** @brief Set the displayed text and re-wrap/re-align lines. */
   template<typename Text>
   void set_text(Text &&t)
   {
@@ -756,52 +849,66 @@ public:
     on_layout_change();
   }
 
+  /** @brief Return the horizontal text alignment (Left, Centered, or Right). */
   HorizontalAlign horizontal_align() const { return m_h_align; }
 
+  /** @brief Set the horizontal text alignment and notify layout. */
   void set_horizontal_align(HorizontalAlign align)
   {
     m_h_align = align;
     on_layout_change();
   }
 
+  /** @brief Return the vertical text alignment (Top, Centered, or Bottom). */
   VerticalAlign vertical_align() const { return m_v_align; }
 
+  /** @brief Set the vertical text alignment and notify layout. */
   void set_vertical_align(VerticalAlign align)
   {
     m_v_align = align;
     on_layout_change();
   }
 
+  /** @brief Return whether automatic word wrapping is enabled. */
   bool word_wrap() const { return m_word_wrap; }
 
+  /** @brief Enable or disable automatic word wrapping and notify layout. */
   void set_word_wrap(bool wrap)
   {
     m_word_wrap = wrap;
     on_layout_change();
   }
 
+  /** @brief Return inner text padding in pixels. */
   px_t padding() const { return m_padding; }
 
+  /** @brief Set inner text padding in pixels and notify layout. */
   void set_padding(px_t p)
   {
     m_padding = p;
     on_layout_change();
   }
 
+  /** @brief Return the line spacing multiplier applied to the font's line_height. */
   float line_spacing() const { return m_line_spacing; }
 
+  /** @brief Set the line spacing multiplier and notify layout. */
   void set_line_spacing(float s)
   {
     m_line_spacing = s;
     on_layout_change();
   }
 
+  /** @brief Return the background fill color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the background fill color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the text color. */
   const Math::vec4 &text_color() const { return m_text_color; }
 
+  /** @brief Set the text color. */
   void set_text_color(const Math::vec4 &c) { m_text_color = c; }
 
 private:
@@ -854,53 +961,76 @@ public:
     Frame::on_layout_change();
   }
 
+  /** @brief Return the scrolled child element, or nullptr. */
   Element* content() const { return m_content; }
 
+  /** @brief Set the scrolled child element, reset scroll offset to 0, and notify layout. */
   void set_content(Element* content);
 
+  /** @brief Return the current vertical scroll offset in pixels. */
   px_t scroll_offset() const { return m_scroll_offset; }
 
+  /** @brief Set the vertical scroll offset (clamped to [0, max_scroll()]) and re-arrange content. */
   void set_scroll_offset(px_t offset);
 
+  /** @brief Return the maximum vertical scroll offset in pixels. */
   px_t max_scroll() const;
 
+  /** @brief Return true if content height exceeds the visible viewport height. */
   bool needs_scrollbar() const;
 
+  /** @brief Return the pixel delta scrolled per mouse wheel notch. */
   px_t scroll_step() const { return m_scroll_step; }
 
+  /** @brief Set the pixel delta scrolled per mouse wheel notch. */
   void set_scroll_step(px_t step) { m_scroll_step = step; }
 
+  /** @brief Return the scrollbar width in pixels. */
   px_t scrollbar_width() const { return m_scrollbar_width; }
 
+  /** @brief Set the scrollbar width in pixels and notify layout. */
   void set_scrollbar_width(px_t w)
   {
     m_scrollbar_width = w;
     on_layout_change();
   }
 
+  /** @brief Return the inner margin around the scrolled content in pixels. */
   px_t content_margin() const { return m_content_margin; }
 
+  /** @brief Set the inner margin around the scrolled content and notify layout. */
   void set_content_margin(px_t m)
   {
     m_content_margin = m;
     on_layout_change();
   }
 
+  /** @brief Return the background fill color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the background fill color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the scrollbar track color. */
   const Math::vec4 &track_color() const { return m_track_color; }
 
+  /** @brief Set the scrollbar track color. */
   void set_track_color(const Math::vec4 &c) { m_track_color = c; }
 
+  /** @brief Return the draggable scrollbar thumb color. */
   const Math::vec4 &thumb_color() const { return m_thumb_color; }
 
+  /** @brief Set the draggable scrollbar thumb color. */
   void set_thumb_color(const Math::vec4 &c) { m_thumb_color = c; }
 
 private:
+  /** @brief Return the visible viewport rectangle for content (excluding scrollbar if active). */
   Rect content_rect() const;
+
+  /** @brief Return the scrollbar track rectangle. */
   Rect scrollbar_rect() const;
+
+  /** @brief Return the draggable scrollbar thumb rectangle. */
   Rect thumb_rect() const;
 
   Element* m_content = nullptr;
@@ -943,35 +1073,55 @@ public:
     Frame::on_layout_change();
   }
 
+  /** @brief Append a selectable option @p text to the dropdown list (must be called before Base::init()). */
   void add_item(const std::string &text);
+
+  /** @brief Programmatically select item at @p index and invoke on_select if set. */
   void select(std::size_t index);
 
+  /** @brief Return the number of items in the dropdown. */
   std::size_t item_count() const { return m_items.size(); }
 
+  /** @brief Return the index of the currently selected item. */
   std::size_t selected_index() const { return m_selected_index; }
 
+  /** @brief Return the text of the currently selected item (empty string if none). */
   const std::string &selected_text() const;
 
+  /** @brief Return the maximum popup list height in pixels before scrolling activates. */
   px_t max_popup_height() const { return m_max_popup_height; }
 
+  /** @brief Set the maximum popup list height in pixels. */
   void set_max_popup_height(px_t h) { m_max_popup_height = h; }
 
+  /** @brief Return the header background color. */
   const Math::vec4 &bg_color() const { return m_bg_color; }
 
+  /** @brief Set the header background color. */
   void set_bg_color(const Math::vec4 &c) { m_bg_color = c; }
 
+  /** @brief Return the header and item text color. */
   const Math::vec4 &text_color() const { return m_label.color(); }
 
+  /** @brief Set the text color for both the header and all popup items. */
   void set_text_color(const Math::vec4 &c);
 
+  /** @brief Return the popup item background color. */
   const Math::vec4 &item_bg_color() const { return m_item_bg_color; }
 
+  /** @brief Set the background color for all popup items. */
   void set_item_bg_color(const Math::vec4 &c);
 
+  /** @brief Set the callback invoked when an item is selected: cb(index, text). */
   void set_on_select(std::function<void(std::size_t, const std::string &)> cb) { m_on_select = std::move(cb); }
 
+  /** @brief Open the popup list, choosing downward or upward placement from available window space. */
   void open_popup();
+
+  /** @brief Close the popup list if currently open. */
   void close_popup();
+
+  /** @brief Return true if this dropdown's popup list is currently active on Base. */
   bool is_open() const;
 
 private:
@@ -1036,56 +1186,78 @@ public:
     Frame::on_layout_change();
   }
 
+  /** @brief Return true if the section is currently folded (content hidden). */
   bool folded() const { return m_folded; }
 
+  /** @brief Set the folded state, clearing child focus if folding and notifying layout. */
   void set_folded(bool f);
 
+  /** @brief Fold the section (hide content). */
   void fold() { set_folded(true); }
 
+  /** @brief Unfold the section (show content). */
   void unfold() { set_folded(false); }
 
+  /** @brief Toggle between folded and unfolded states. */
   void toggle_fold() { set_folded(!m_folded); }
 
+  /** @brief Return the collapsible child element, or nullptr. */
   Element* content() const { return m_content; }
 
+  /** @brief Set the collapsible child element and notify layout. */
   void set_content(Element* content);
 
+  /** @brief Update the section header title text and notify layout. */
   template<typename Text>
   void set_title(Text &&t)
   { m_label.set_text(std::forward<Text>(t)); }
 
+  /** @brief Return horizontal indentation of the child content in pixels. */
   px_t content_indent() const { return m_content_indent; }
 
+  /** @brief Set horizontal indentation of the child content and notify layout. */
   void set_content_indent(px_t indent)
   {
     m_content_indent = indent;
     on_layout_change();
   }
 
+  /** @brief Return vertical spacing between header and child content in pixels. */
   px_t content_spacing() const { return m_content_spacing; }
 
+  /** @brief Set vertical spacing between header and child content and notify layout. */
   void set_content_spacing(px_t s)
   {
     m_content_spacing = s;
     on_layout_change();
   }
 
+  /** @brief Return the header background color. */
   const Math::vec4 &header_bg_color() const { return m_header_bg_color; }
 
+  /** @brief Set the header background color. */
   void set_header_bg_color(const Math::vec4 &c) { m_header_bg_color = c; }
 
+  /** @brief Return the header title text color. */
   const Math::vec4 &text_color() const { return m_label.color(); }
 
+  /** @brief Set the header title text color. */
   void set_text_color(const Math::vec4 &c) { m_label.set_color(c); }
 
+  /** @brief Return the fold/unfold triangle indicator color. */
   const Math::vec4 &triangle_color() const { return m_triangle_color; }
 
+  /** @brief Set the fold/unfold triangle indicator color. */
   void set_triangle_color(const Math::vec4 &c) { m_triangle_color = c; }
 
+  /** @brief Set the callback invoked when the folded state changes: cb(folded). */
   void set_on_toggle(std::function<void(bool)> cb) { m_on_toggle = std::move(cb); }
 
 private:
+  /** @brief Return the bounding rectangle of the clickable header bar. */
   Rect header_rect() const;
+
+  /** @brief Compute the header bar height from the title label and frame border/margin. */
   px_t header_height() const;
 
   Label m_label;
