@@ -29,6 +29,7 @@ struct MoveResult
 class CollisionWorld {
 public:
   ColliderId add(const Shape &shape, std::uint32_t layer = 1, std::uint64_t user_data = 0);
+  ColliderId add_triangle_mesh(std::vector<Triangle> triangles, std::uint32_t layer = 1, std::uint64_t user_data = 0);
   void remove(ColliderId id);
   bool valid(ColliderId id) const;
 
@@ -47,6 +48,7 @@ public:
 
   MoveResult move_and_slide(ColliderId id, const Math::vec3 &velocity, float dt, std::uint32_t mask = 0xFFFFFFFFu, float floor_normal_y = 0.7f,
                             std::uint32_t max_slides = 4);
+  bool is_on_collider(ColliderId id, ColliderId target_id, float max_distance = 0.05f, float floor_normal_y = 0.7f) const;
 
   void clear();
 

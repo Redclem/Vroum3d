@@ -120,5 +120,117 @@ int main(int, char*[])
     check(approx(player_after_slide.min.z, 2.5f, 1e-2f));
   }
 
+  // 5. Sphere & Cylinder raycasts
+  {
+    CollisionWorld world;
+    ColliderId sph = world.add(Sphere{{0.0f, 1.0f, -4.0f}, 1.0f}, 1u, 111);
+    ColliderId cyl = world.add(Cylinder{{3.0f, 0.0f, -4.0f}, 0.5f, 2.0f}, 1u, 222);
+
+    RayHit sh = world.raycast(Ray{{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}}, 20.0f);
+    check(sh.hit && sh.collider_id == sph && sh.user_data == 111 && approx(sh.distance, 3.0f, 1e-2f));
+
+    RayHit ch = world.raycast(Ray{{3.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}}, 20.0f);
+    check(ch.hit && ch.collider_id == cyl && ch.user_data == 222 && approx(ch.distance, 3.5f, 1e-2f));
+
+    // Top cap hit
+    RayHit cap_h = world.raycast(Ray{{3.0f, 5.0f, -4.0f}, {0.0f, -1.0f, 0.0f}}, 20.0f);
+    check(cap_h.hit && cap_h.collider_id == cyl && approx(cap_h.distance, 3.0f, 1e-2f) && approx(cap_h.normal.y, 1.0f));
+  }
+
+  // 6. TriangleMesh ramp + Cylinder character walking up & standing under gravity
+  {
+    CollisionWorld world;
+    constexpr std::uint32_t layer_world = 1u << 0;
+    constexpr std::uint32_t layer_player = 1u << 1;
+
+    // Ramp sloping upward along -Z: y goes from 0 at z = 0 to 2 at z = -4 (slope ~26.5 deg, normal.y ~ 0.894)
+    std::vector<Triangle> ramp_tris{
+      Triangle{{-5.0f, 0.0f, 0.0f}, {5.0f, 0.0f, 0.0f}, {5.0f, 2.0f, -4.0f}},
+      Triangle{{-5.0f, 0.0f, 0.0f}, {5.0f, 2.0f, -4.0f}, {-5.0f, 2.0f, -4.0f}},
+    };
+    ColliderId ramp = world.add_triangle_mesh(std::move(ramp_tris), layer_world, 333);
+    check(ramp != c_invalid_collider);
+
+    // Raycast against TriangleMesh
+    RayHit rh = world.raycast(Ray{{0.0f, 5.0f, -2.0f}, {0.0f, -1.0f, 0.0f}}, 20.0f, layer_world);
+    check(rh.hit && rh.collider_id == ramp && approx(rh.point.y, 1.0f, 1e-2f));
+
+    // Cylinder character starts above ramp at z = -1 (ramp y = 0.5)
+    ColliderId player = world.add(Cylinder{{0.0f, 2.0f, -1.0f}, 0.4f, 1.8f}, layer_player);
+
+    // Stand still under gravity: should land on ramp and NOT slide downhill
+    MoveResult land = world.move_and_slide(player, {0.0f, -5.0f, 0.0f}, 1.0f, layer_world);
+    check(land.on_floor);
+    check(approx(land.remaining_velocity.x, 0.0f) && approx(land.remaining_velocity.z, 0.0f));
+    const float y_after_land = std::get<Cylinder>(world.shape(player)).base_center.y;
+    check(y_after_land >= 0.4f && y_after_land <= 1.0f);
+
+    // Walk up the ramp (-Z)
+    MoveResult climb = world.move_and_slide(player, {0.0f, -1.0f, -2.0f}, 0.5f, layer_world);
+    const Cylinder c_after = std::get<Cylinder>(world.shape(player));
+    check(c_after.base_center.z < -1.5f);
+    check(c_after.base_center.y > y_after_land);
+    check(world.is_on_collider(player, ramp));
+    (void)climb;
+  }
+
+  // 7. is_on_collider ground tracking while walking
+  {
+    CollisionWorld world;
+    constexpr std::uint32_t layer_world = 1u << 0;
+    constexpr std::uint32_t layer_player = 1u << 1;
+
+    ColliderId floor_a = world.add(make_box({-2.0f, -1.0f, -2.0f}, {2.0f, 0.0f, 2.0f}), layer_world);
+    ColliderId floor_b = world.add(make_box({3.0f, -1.0f, -2.0f}, {7.0f, 0.0f, 2.0f}), layer_world);
+    ColliderId wall = world.add(make_box({-2.0f, 0.0f, -2.5f}, {2.0f, 3.0f, -2.0f}), layer_world);
+    ColliderId player = world.add(Cylinder{{0.0f, 0.5f, 0.0f}, 0.4f, 1.8f}, layer_player);
+
+    world.move_and_slide(player, {0.0f, -5.0f, 0.0f}, 0.5f, layer_world);
+    check(world.is_on_collider(player, floor_a));
+    check(!world.is_on_collider(player, floor_b));
+    check(!world.is_on_collider(player, wall));
+
+    // Walk off floor_a past its +X edge (x = 2.0 + radius 0.4 = 2.4+)
+    world.move_and_slide(player, {3.0f, 0.0f, 0.0f}, 1.0f, layer_world);
+    check(!world.is_on_collider(player, floor_a));
+
+    // Invalid / self checks
+    check(!world.is_on_collider(player, player));
+    check(!world.is_on_collider(player, c_invalid_collider));
+  }
+
+  // 8. OBB: construction from AABB + mat4, raycast, overlap, and Cylinder move_and_slide
+  {
+    CollisionWorld world;
+    constexpr std::uint32_t layer_world = 1u << 0;
+    constexpr std::uint32_t layer_player = 1u << 1;
+
+    // 45-degree Y-rotated box at (0, 1, -5) with local extents (2, 1, 1)
+    const AABB local_box = make_box({-2.0f, -1.0f, -1.0f}, {2.0f, 1.0f, 1.0f});
+    const mat4 rot_y = mat4(rotate<1>(0.78539816339f));
+    const mat4 xform = translate(vec3(0.0f, 1.0f, -5.0f)) * rot_y;
+    const OBB obb = obb_from_aabb(local_box, xform);
+    ColliderId obb_id = world.add(obb, layer_world, 444);
+
+    // Ray straight along -Z hits the 45-degree face
+    RayHit rh = world.raycast(Ray{{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}}, 20.0f, layer_world);
+    check(rh.hit && rh.collider_id == obb_id && rh.user_data == 444);
+    check(std::abs(rh.normal.x) > 0.5f && rh.normal.z > 0.5f);
+
+    // Ray inside the bloated AABB corner region that misses the rotated OBB
+    RayHit miss = world.raycast(Ray{{-1.5f, 1.0f, -6.5f}, {-0.70710678f, 0.0f, -0.70710678f}}, 20.0f, layer_world);
+    check(!miss.hit);
+
+    // Sphere & OBB overlap (and miss in the bloated AABB corner)
+    check(collide_shapes(Sphere{{0.0f, 2.4f, -5.0f}, 0.5f}, obb).hit);
+    check(!collide_shapes(Sphere{{-1.5f, 1.0f, -6.5f}, 0.2f}, obb).hit);
+
+    // Cylinder landing on flat-top rotated OBB
+    ColliderId player = world.add(Cylinder{{0.0f, 3.0f, -5.0f}, 0.4f, 1.8f}, layer_player);
+    MoveResult res = world.move_and_slide(player, {0.0f, -3.0f, 0.0f}, 1.0f, layer_world);
+    check(res.on_floor);
+    check(world.is_on_collider(player, obb_id));
+  }
+
   return 0;
 }

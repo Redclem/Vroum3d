@@ -51,6 +51,7 @@ void GltfLoader::parse_model(const char* file_pth, tg3_model &model)
 void GltfLoader::extract_lights_and_cameras(const tg3_model* model)
 {
   m_lights.clear();
+  m_collision_meshes.clear();
   m_cameras.clear();
 
   for(uint32_t nde(0); nde != model->nodes_count; ++nde)
@@ -154,7 +155,21 @@ void GltfLoader::load_meshes(const char* file_pth)
 
   load_materials(&model);
 
-  for(uint32_t i_mesh(0); i_mesh != model.meshes_count; i_mesh++) { load_mesh(&model, &model.meshes[i_mesh], m_meshes[i_mesh]); }
+  // Identify meshes referenced exclusively by COL_ nodes so we skip GPU processing/upload for them
+  std::vector<bool> mesh_rendered(model.meshes_count, false);
+  for(const auto &n: m_nodes)
+  {
+    if(!n.collision_only && n.mesh_index >= 0 && std::size_t(n.mesh_index) < mesh_rendered.size())
+      mesh_rendered[std::size_t(n.mesh_index)] = true;
+  }
+
+  extract_collision_meshes(&model);
+
+  for(uint32_t i_mesh(0); i_mesh != model.meshes_count; i_mesh++)
+  {
+    if(mesh_rendered[i_mesh])
+      load_mesh(&model, &model.meshes[i_mesh], m_meshes[i_mesh]);
+  }
 
   pack_primitive_data();
 
@@ -193,6 +208,7 @@ void GltfLoader::load_nodes(const tg3_model* model)
     auto &node = model->nodes[nde];
     if(node.name.data && node.name.len > 0)
       m_nodes[nde].name.assign(node.name.data, node.name.len);
+    m_nodes[nde].collision_only = (m_nodes[nde].name.rfind("COL_", 0) == 0);
     m_nodes[nde].translation = vec3(float(node.translation[0]), float(node.translation[1]), float(node.translation[2]));
     m_nodes[nde].rotation = vec4(float(node.rotation[0]), float(node.rotation[1]), float(node.rotation[2]), float(node.rotation[3]));
     m_nodes[nde].scale = vec3(float(node.scale[0]), float(node.scale[1]), float(node.scale[2]));
@@ -252,6 +268,75 @@ void GltfLoader::load_nodes(const tg3_model* model)
   for(uint32_t nde(0); nde != model->nodes_count; ++nde)
   {
     if(!ischild[nde]) compute_node(compute_node, nde, dmat4::identity(), dmat3::identity());
+  }
+}
+
+void GltfLoader::extract_collision_meshes(const tg3_model* model)
+{
+  m_collision_meshes.clear();
+  for(const auto &n: m_nodes)
+  {
+    if(!n.collision_only || n.mesh_index < 0 || std::size_t(n.mesh_index) >= model->meshes_count)
+      continue;
+
+    const tg3_mesh &mesh = model->meshes[n.mesh_index];
+    CollisionMesh cm;
+    cm.name = n.name;
+    const mat4 node_mat(n.matrix);
+
+    for(uint32_t p = 0; p < mesh.primitives_count; ++p)
+    {
+      const tg3_primitive &prim = mesh.primitives[p];
+      int32_t pos_acc_idx = -1;
+      for(uint32_t a = 0; a < prim.attributes_count; ++a)
+      {
+        if(prim.attributes[a].key.data && !strcmp(prim.attributes[a].key.data, "POSITION"))
+        {
+          pos_acc_idx = prim.attributes[a].value;
+          break;
+        }
+      }
+      if(pos_acc_idx < 0)
+        continue;
+
+      const auto &pos_acc = model->accessors[pos_acc_idx];
+      std::vector<vec3> positions(pos_acc.count);
+      load_attribute<float>(model, &pos_acc, reinterpret_cast<char*>(positions.data()), sizeof(vec3));
+
+      for(auto &v: positions)
+      {
+        const vec4 w = node_mat * vec4(v.x, v.y, v.z, 1.0f);
+        v = vec3(w.x, w.y, w.z);
+      }
+
+      std::vector<uint32_t> indices;
+      if(prim.indices >= 0)
+      {
+        const auto &idx_acc = model->accessors[prim.indices];
+        indices.resize(idx_acc.count);
+        load_attribute<uint32_t>(model, &idx_acc, reinterpret_cast<char*>(indices.data()), 0);
+      }
+      else
+      {
+        indices.resize(positions.size());
+        for(uint32_t k = 0; k < uint32_t(indices.size()); ++k)
+          indices[k] = k;
+      }
+
+      const std::size_t n_tris = indices.size() / 3;
+      cm.triangles.reserve(cm.triangles.size() + n_tris);
+      for(std::size_t t = 0; t < n_tris; ++t)
+      {
+        const uint32_t i0 = indices[t * 3 + 0];
+        const uint32_t i1 = indices[t * 3 + 1];
+        const uint32_t i2 = indices[t * 3 + 2];
+        if(i0 < positions.size() && i1 < positions.size() && i2 < positions.size())
+          cm.triangles.push_back(Collision::Triangle{positions[i0], positions[i1], positions[i2]});
+      }
+    }
+
+    if(!cm.triangles.empty())
+      m_collision_meshes.push_back(std::move(cm));
   }
 }
 
@@ -711,6 +796,7 @@ void GltfLoader::destroy()
   m_animations.clear();
   m_samplers.clear();
   m_lights.clear();
+  m_collision_meshes.clear();
   m_cameras.clear();
   m_primitive_data.reset();
   m_primitive_data_size = 0;

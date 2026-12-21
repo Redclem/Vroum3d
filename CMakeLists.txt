@@ -131,6 +131,7 @@ add_library(vroum3d STATIC
   vroum3d/collision/bvh.cpp
   vroum3d/collision/collision_world.cpp
   vroum3d/collision/shapes.cpp
+  vroum3d/collision/triangle_mesh.cpp
 
   vroum3d/debug.cpp
 )

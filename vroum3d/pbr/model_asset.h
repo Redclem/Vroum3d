@@ -1,6 +1,8 @@
 #ifndef VROUM3D_PBR_MODEL_ASSET_H_INCLUDED
 #define VROUM3D_PBR_MODEL_ASSET_H_INCLUDED
 
+#include "../collision/collision_world.h"
+#include "../collision/shapes.h"
 #include "../core/instance.h"
 #include "../math/geometry.h"
 #include "../math/mat.hpp"
@@ -88,8 +90,15 @@ public:
     int32_t parent = -1;
     int32_t mesh_index = -1;
     int32_t skin_index = -1;
+    bool collision_only = false;
     std::vector<float> weights;
     std::vector<uint32_t> children;
+  };
+
+  struct CollisionMeshDesc
+  {
+    std::string name;
+    std::vector<Collision::Triangle> triangles;
   };
 
   ModelAsset() = default;
@@ -175,6 +184,8 @@ public:
 
   const std::vector<GltfPipeline::Light> &lights() const { return m_lights; }
 
+  const std::vector<CollisionMeshDesc> &collision_meshes() const { return m_collision_meshes; }
+
   const std::vector<GltfLoader::CameraInfo> &cameras() const { return m_cameras; }
 
   const AABB &aabb() const { return m_aabb; }
@@ -212,9 +223,15 @@ private:
   std::vector<AnimationClip> m_animations;
   std::vector<BoneMorphClip> m_bone_morphs;
   std::vector<GltfPipeline::Light> m_lights;
+  std::vector<CollisionMeshDesc> m_collision_meshes;
   std::vector<GltfLoader::CameraInfo> m_cameras;
   AABB m_aabb;
 };
+
+/** Registers all COL_ collision meshes from @p asset into @p world, transformed by @p world_transform. */
+std::vector<Collision::ColliderId> add_collision_meshes(Collision::CollisionWorld &world, const ModelAsset &asset,
+                                                        const Math::mat4 &world_transform = Math::mat4::identity(), std::uint32_t layer = 1,
+                                                        std::uint64_t user_data = 0);
 
 } // namespace Vroum3d::Pbr
 

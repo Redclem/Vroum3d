@@ -277,7 +277,7 @@ SceneObject PbrScene::instantiate_nodes_subset(const ModelAsset &asset, const Tr
       n.dirty = true;
     }
 
-    if(src_nodes[i].mesh_index >= 0 && std::size_t(src_nodes[i].mesh_index) < asset.meshes().size())
+    if(!src_nodes[i].collision_only && src_nodes[i].mesh_index >= 0 && std::size_t(src_nodes[i].mesh_index) < asset.meshes().size())
     {
       uint32_t inst_idx = attach_mesh(rec.node_map[i], asset, uint32_t(src_nodes[i].mesh_index));
       auto &inst = m_instances[inst_idx];

@@ -1,6 +1,7 @@
 #ifndef VROUM3D_PBR_VROUM3D_PBR_GLTF_LOADER_HPP_INCLUDED
 #define VROUM3D_PBR_VROUM3D_PBR_GLTF_LOADER_HPP_INCLUDED
 
+#include "../collision/shapes.h"
 #include "../math/camera.hpp"
 #include "../math/vec.hpp"
 #ifdef VROUM3D_ENABLE_RAYTRACING
@@ -223,8 +224,15 @@ public:
     int32_t mesh_index = -1;
     int32_t skin_index = -1;
     bool has_matrix = false;
+    bool collision_only = false;
     std::vector<float> weights;
     std::vector<uint32_t> children;
+  };
+
+  struct CollisionMesh
+  {
+    std::string name;
+    std::vector<Collision::Triangle> triangles;
   };
 
   GltfLoader(Core::Instance &instance, bool apply_transforms = true) : m_instance(&instance)
@@ -275,6 +283,9 @@ public:
 
   /** @brief Parse node hierarchy, local transforms, skin references, and default node morph weights. */
   void load_nodes(const tg3_model* model);
+
+  /** @brief Extract raw collision triangles for nodes whose name starts with "COL_". */
+  void extract_collision_meshes(const tg3_model* model);
 
   /** @brief Parse skeletal skin definitions (joints and inverse bind matrices). */
   void load_skins(const tg3_model* model);
@@ -447,6 +458,7 @@ private:
   std::vector<AnimationClip> m_animations;
   std::vector<Sampler> m_samplers;
   std::vector<GltfPipeline::Light> m_lights;
+  std::vector<CollisionMesh> m_collision_meshes;
   std::vector<CameraInfo> m_cameras;
   VkDeviceSize m_storage_buffer_alignment_mask;
 

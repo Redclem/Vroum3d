@@ -18,7 +18,7 @@ ModelAsset::ModelAsset(ModelAsset &&other) noexcept :
   m_n_morph_deltas(std::exchange(other.m_n_morph_deltas, 0)), m_images(std::move(other.m_images)), m_samplers(std::move(other.m_samplers)),
   m_materials(std::move(other.m_materials)), m_meshes(std::move(other.m_meshes)), m_nodes(std::move(other.m_nodes)),
   m_skins(std::move(other.m_skins)), m_animations(std::move(other.m_animations)), m_bone_morphs(std::move(other.m_bone_morphs)),
-  m_lights(std::move(other.m_lights)),
+  m_lights(std::move(other.m_lights)), m_collision_meshes(std::move(other.m_collision_meshes)),
   m_cameras(std::move(other.m_cameras)), m_aabb(other.m_aabb)
 {
   other.m_aabb = AABB();
@@ -52,6 +52,7 @@ ModelAsset &ModelAsset::operator=(ModelAsset &&other) noexcept
     m_animations = std::move(other.m_animations);
     m_bone_morphs = std::move(other.m_bone_morphs);
     m_lights = std::move(other.m_lights);
+    m_collision_meshes = std::move(other.m_collision_meshes);
     m_cameras = std::move(other.m_cameras);
     m_aabb = other.m_aabb;
     other.m_aabb = AABB();
@@ -86,6 +87,7 @@ void ModelAsset::destroy()
   m_animations.clear();
   m_bone_morphs.clear();
   m_lights.clear();
+  m_collision_meshes.clear();
   m_cameras.clear();
   m_material_offset = 0;
   m_vertex_offset = 0;
@@ -226,6 +228,15 @@ ModelAsset GltfLoader::release_to_model_asset()
   asset.m_skins = std::move(m_skins);
   asset.m_animations = std::move(m_animations);
   asset.m_lights = std::move(m_lights);
+  asset.m_collision_meshes.reserve(m_collision_meshes.size());
+  for(auto &cm: m_collision_meshes)
+  {
+    ModelAsset::CollisionMeshDesc dst;
+    dst.name = std::move(cm.name);
+    dst.triangles = std::move(cm.triangles);
+    asset.m_collision_meshes.push_back(std::move(dst));
+  }
+  m_collision_meshes.clear();
   asset.m_cameras = std::move(m_cameras);
   asset.m_materials = std::move(m_materials);
 
@@ -297,6 +308,7 @@ ModelAsset GltfLoader::release_to_model_asset()
     nd.parent = node.parent;
     nd.mesh_index = node.mesh_index;
     nd.skin_index = node.skin_index;
+    nd.collision_only = node.collision_only;
     nd.weights = std::move(node.weights);
     nd.children = std::move(node.children);
     asset.m_nodes.push_back(std::move(nd));
@@ -331,4 +343,28 @@ ModelAsset GltfLoader::release_to_model_asset()
   m_aabb = AABB();
 
   return asset;
+}
+
+std::vector<Vroum3d::Collision::ColliderId> Vroum3d::Pbr::add_collision_meshes(Collision::CollisionWorld &world, const ModelAsset &asset,
+                                                                               const Math::mat4 &world_transform, std::uint32_t layer,
+                                                                               std::uint64_t user_data)
+{
+  std::vector<Collision::ColliderId> ids;
+  ids.reserve(asset.collision_meshes().size());
+  for(const auto &cm: asset.collision_meshes())
+  {
+    std::vector<Collision::Triangle> tris;
+    tris.reserve(cm.triangles.size());
+    for(const auto &t: cm.triangles)
+    {
+      const Math::vec4 wa = world_transform * Math::vec4(t.a.x, t.a.y, t.a.z, 1.0f);
+      const Math::vec4 wb = world_transform * Math::vec4(t.b.x, t.b.y, t.b.z, 1.0f);
+      const Math::vec4 wc = world_transform * Math::vec4(t.c.x, t.c.y, t.c.z, 1.0f);
+      tris.push_back(Collision::Triangle{{wa.x, wa.y, wa.z}, {wb.x, wb.y, wb.z}, {wc.x, wc.y, wc.z}});
+    }
+    const Collision::ColliderId id = world.add_triangle_mesh(std::move(tris), layer, user_data);
+    if(id != Collision::c_invalid_collider)
+      ids.push_back(id);
+  }
+  return ids;
 }

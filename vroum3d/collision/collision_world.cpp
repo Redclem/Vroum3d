@@ -1,5 +1,7 @@
 #include "collision_world.h"
 
+#include "triangle_mesh.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -27,6 +29,13 @@ ColliderId CollisionWorld::add(const Shape &shape, std::uint32_t layer, std::uin
   e.active = true;
   e.bvh_node = m_bvh.insert(bounding_aabb(shape), id);
   return id;
+}
+
+ColliderId CollisionWorld::add_triangle_mesh(std::vector<Triangle> triangles, std::uint32_t layer, std::uint64_t user_data)
+{
+  if(triangles.empty())
+    return c_invalid_collider;
+  return add(std::make_shared<const TriangleMesh>(std::move(triangles)), layer, user_data);
 }
 
 void CollisionWorld::remove(ColliderId id)
@@ -196,6 +205,14 @@ MoveResult CollisionWorld::move_and_slide(ColliderId id, const vec3 &velocity, f
 
     res.hits.push_back(hit);
 
+    // Prevent stationary characters from sliding down walkable ramps under gravity alone
+    if(hit.normal.y >= floor_normal_y && std::abs(velocity.x) < 1e-6f && std::abs(velocity.z) < 1e-6f)
+    {
+      remaining_delta = vec3(0.0f);
+      res.remaining_velocity = vec3(0.0f);
+      break;
+    }
+
     remaining_delta *= (1.0f - safe_t);
     const float d_proj = remaining_delta.x * hit.normal.x + remaining_delta.y * hit.normal.y + remaining_delta.z * hit.normal.z;
     if(d_proj < 0.0f)
@@ -208,6 +225,15 @@ MoveResult CollisionWorld::move_and_slide(ColliderId id, const vec3 &velocity, f
 
   set_shape(id, cur_shape);
   return res;
+}
+
+bool CollisionWorld::is_on_collider(ColliderId id, ColliderId target_id, float max_distance, float floor_normal_y) const
+{
+  if(!valid(id) || !valid(target_id) || id == target_id || max_distance <= 0.0f)
+    return false;
+
+  const SweepHit hit = sweep_shape(m_entries[id].shape, vec3(0.0f, -max_distance, 0.0f), m_entries[target_id].shape);
+  return hit.hit && hit.normal.y >= floor_normal_y;
 }
 
 void CollisionWorld::clear()
