@@ -210,5 +210,60 @@ int main(int, char*[])
     check(extracted.name == "BM_Empty" && extracted.channels.empty());
   }
 
+  // 8. Multi-layer animation mixing (including 1-frame clip) and crossfade with sync_phase
+  {
+    PbrScene scene;
+    uint32_t root = scene.create_node();
+
+    // 1-frame pose clip at x = 0, identity rotation
+    AnimationClip idle_pose;
+    idle_pose.duration = 0.0f;
+    idle_pose.samplers.push_back(AnimationSampler{{0.0f}, {0.0f, 0.0f, 0.0f}, 3, AnimationSampler::Interpolation::STEP});
+    idle_pose.samplers.push_back(AnimationSampler{{0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, 4, AnimationSampler::Interpolation::STEP});
+    idle_pose.channels.push_back(AnimationChannel{0, 0, AnimationChannel::Path::TRANSLATION});
+    idle_pose.channels.push_back(AnimationChannel{0, 1, AnimationChannel::Path::ROTATION});
+
+    // 2-second walk clip moving x: 0 -> 10, with negated-hemisphere identity quat at t=0..2 to test NLERP sign alignment
+    AnimationClip walk_clip;
+    walk_clip.duration = 2.0f;
+    walk_clip.samplers.push_back(AnimationSampler{{0.0f, 2.0f}, {0.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f}, 3, AnimationSampler::Interpolation::LINEAR});
+    walk_clip.samplers.push_back(
+      AnimationSampler{{0.0f, 2.0f}, {0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, -1.0f}, 4, AnimationSampler::Interpolation::LINEAR});
+    walk_clip.channels.push_back(AnimationChannel{0, 0, AnimationChannel::Path::TRANSLATION});
+    walk_clip.channels.push_back(AnimationChannel{0, 1, AnimationChannel::Path::ROTATION});
+
+    AnimationPlayer player;
+    player.set_binding({root});
+    std::size_t l_idle = player.add_layer(idle_pose, 0.5f, true, 1.0f);
+    std::size_t l_walk = player.add_layer(walk_clip, 0.5f, true, 1.0f);
+    player.advance(1.0f, scene); // walk at t=1.0 -> x=5.0; 50/50 blend with x=0.0 -> x=2.5
+    scene.update_transforms();
+    check(approx(scene.node(root).world_matrix[0][3], 2.5f));
+    check(approx(std::abs(scene.node(root).local.rotation.w), 1.0f));
+
+    player.set_layer_weight(l_idle, 0.0f);
+    player.set_layer_weight(l_walk, 1.0f);
+    player.advance(0.0f, scene);
+    scene.update_transforms();
+    check(approx(scene.node(root).world_matrix[0][3], 5.0f));
+
+    // Crossfade with sync_phase from walk (at t=1.0 / duration=2.0 -> phase 0.5) to run_clip (duration=1.0 -> start_time=0.5)
+    AnimationClip run_clip;
+    run_clip.duration = 1.0f;
+    run_clip.samplers.push_back(AnimationSampler{{0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 20.0f, 0.0f, 0.0f}, 3, AnimationSampler::Interpolation::LINEAR});
+    run_clip.channels.push_back(AnimationChannel{0, 0, AnimationChannel::Path::TRANSLATION});
+
+    player.crossfade(run_clip, 0.4f, true, 1.0f, true);
+    check(player.layer_count() == 3); // idle (w=0), walk (w=1), run (w=0, time=0.5)
+    player.advance(0.2f, scene);      // midpoint of 0.4s fade: walk w=0.5 (t=1.2 -> x=6.0), run w=0.5 (t=0.7 -> x=14.0) => x=10.0
+    scene.update_transforms();
+    check(approx(scene.node(root).world_matrix[0][3], 10.0f));
+
+    player.advance(0.2f, scene); // fade complete: idle & walk pruned, only run remains at w=1.0 (t=0.9 -> x=18.0)
+    scene.update_transforms();
+    check(player.layer_count() == 1);
+    check(approx(scene.node(root).world_matrix[0][3], 18.0f));
+  }
+
   return 0;
 }

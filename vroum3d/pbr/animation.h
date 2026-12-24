@@ -102,11 +102,11 @@ struct BoneMorphClip
 BoneMorphClip extract_bone_morph(const AnimationClip &clip, const ModelAsset &asset, float sample_time = 0.0f);
 
 /**
- * @brief Evaluates a glTF AnimationClip against an instantiated node list in PbrScene.
+ * @brief Evaluates and blends one or more glTF AnimationClips against an instantiated node list in PbrScene.
  */
 class AnimationPlayer {
 public:
-  /** @brief Binding between an AnimationClip and instantiated scene node/instance indices. */
+  /** @brief Binding between glTF node indices and instantiated PbrScene node/instance indices. */
   struct Binding
   {
     const AnimationClip* clip = nullptr;
@@ -114,40 +114,95 @@ public:
     std::vector<int32_t> node_to_mesh_instance;  ///< Optional glTF node index -> PbrScene MeshInstance index for morph weights.
   };
 
+  /** @brief Active animation track evaluated and blended by AnimationPlayer. */
+  struct Layer
+  {
+    const AnimationClip* clip = nullptr;
+    float time = 0.0f;
+    float speed = 1.0f;
+    float weight = 1.0f;
+    float target_weight = 1.0f;
+    float fade_rate = 0.0f;       ///< Weight change per second (0 = manual weight).
+    bool loop = true;
+    bool remove_when_zero = false;
+  };
+
   AnimationPlayer() = default;
 
-  /** @brief Bind an AnimationClip to an instantiated node map (and optional mesh-instance map for morph weights). */
+  /** @brief Set the shared node and mesh-instance binding without changing active layers. */
+  void set_binding(std::vector<uint32_t> node_map, std::vector<int32_t> node_to_mesh_instance = {});
+
+  /** @brief Replace active layers with a single @p clip at weight 1.0 and set the node binding. */
   void bind(const AnimationClip &clip, std::vector<uint32_t> node_map, std::vector<int32_t> node_to_mesh_instance = {});
 
-  /** @brief Set the current playback timestamp in seconds without applying it yet. */
-  void set_time(float t) { m_time = t; }
+  /**
+   * @brief Add a new animation layer and return its index.
+   * @param clip   AnimationClip to sample.
+   * @param weight Initial blend weight.
+   * @param loop   Whether playback loops.
+   * @param speed  Playback speed multiplier.
+   * @return Index of the newly added layer.
+   */
+  std::size_t add_layer(const AnimationClip &clip, float weight = 1.0f, bool loop = true, float speed = 1.0f);
 
-  /** @brief Get the current playback timestamp in seconds. */
-  float time() const { return m_time; }
+  /**
+   * @brief Smoothly crossfade from currently active layers to @p clip.
+   * @param clip          Target AnimationClip.
+   * @param fade_duration Transition duration in seconds (<= 0 performs an immediate cut).
+   * @param loop          Whether @p clip loops.
+   * @param speed         Playback speed multiplier for @p clip.
+   * @param sync_phase    If true, initialize @p clip at the normalized cycle phase of the primary active layer.
+   */
+  void crossfade(const AnimationClip &clip, float fade_duration = 0.2f, bool loop = true, float speed = 1.0f, bool sync_phase = false);
 
-  /** @brief Set the playback speed multiplier (1.0 = normal speed). */
-  void set_speed(float s) { m_speed = s; }
+  /** @brief Set manual blend weight on a layer (cancels any active fade on that layer). */
+  void set_layer_weight(std::size_t layer_idx, float weight);
 
-  /** @brief Get the playback speed multiplier. */
-  float speed() const { return m_speed; }
+  /** @brief Set playback speed multiplier on a layer. */
+  void set_layer_speed(std::size_t layer_idx, float speed);
 
-  /** @brief Enable or disable looping when playback reaches clip duration. */
-  void set_loop(bool loop) { m_loop = loop; }
+  /** @brief Remove a layer by index. */
+  void remove_layer(std::size_t layer_idx);
 
-  /** @brief Return whether playback loops. */
-  bool loop() const { return m_loop; }
+  /** @brief Remove all active layers. */
+  void clear_layers();
 
-  /** @brief Advance playback time by @p dt * speed and apply the sampled pose to @p scene. */
+  /** @brief Return true if there are no active layers. */
+  bool empty() const { return m_layers.empty(); }
+
+  /** @brief Return the number of active layers. */
+  std::size_t layer_count() const { return m_layers.size(); }
+
+  /** @brief Access the active layers. */
+  const std::vector<Layer> &layers() const { return m_layers; }
+
+  /** @brief Set the current playback timestamp in seconds on the primary layer without applying it yet. */
+  void set_time(float t);
+
+  /** @brief Get the current playback timestamp in seconds of the primary layer. */
+  float time() const;
+
+  /** @brief Set the playback speed multiplier (1.0 = normal speed) on the primary layer. */
+  void set_speed(float s);
+
+  /** @brief Get the playback speed multiplier of the primary layer. */
+  float speed() const;
+
+  /** @brief Enable or disable looping on the primary layer when playback reaches clip duration. */
+  void set_loop(bool loop);
+
+  /** @brief Return whether the primary layer loops. */
+  bool loop() const;
+
+  /** @brief Advance playback time and fade envelopes across all layers by @p dt and apply the blended pose to @p scene. */
   void advance(float dt, PbrScene &scene);
 
-  /** @brief Sample the bound clip at the current time and write transforms/weights into @p scene. */
+  /** @brief Sample and blend all active layers at their current times and write transforms/weights into @p scene. */
   void apply(PbrScene &scene) const;
 
 private:
   Binding m_binding;
-  float m_time = 0.0f;
-  float m_speed = 1.0f;
-  bool m_loop = true;
+  std::vector<Layer> m_layers;
 };
 
 } // namespace Vroum3d::Pbr

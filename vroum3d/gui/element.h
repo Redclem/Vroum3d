@@ -167,6 +167,13 @@ public:
 /** @brief Grid layout container supporting per-cell alignment, margins, col/row spans, and row/column weights. */
 class Grid : public Element {
 public:
+  /** @brief Strategy for distributing column and row sizes from weights. */
+  enum class WeightMode : std::uint8_t
+  {
+    RemainingSpace = 0, ///< Weights distribute only extra space beyond minimum sizes.
+    Proportional        ///< Weights distribute the full Grid size proportionally.
+  };
+
   /** @brief Per-cell positioning, margin, and span options for Grid::add_element(). */
   struct PositionOptions
   {
@@ -260,6 +267,26 @@ public:
   /** @brief Return the stretch weight for row @p row (defaults to 1.0f). */
   float row_weight(std::uint32_t row) const { return row < m_row_weights.size() ? m_row_weights[row] : 1.0f; }
 
+  /** @brief Return how column and row weights are applied (RemainingSpace or Proportional). */
+  WeightMode weight_mode() const { return m_weight_mode; }
+
+  /** @brief Set how column and row weights are applied and notify layout. */
+  void set_weight_mode(WeightMode mode)
+  {
+    m_weight_mode = mode;
+    on_layout_change();
+  }
+
+  /** @brief Return whether minimum element sizes are enforced during layout. */
+  bool respect_min_size() const { return m_respect_min_size; }
+
+  /** @brief Enable or disable minimum element size enforcement and notify layout. */
+  void set_respect_min_size(bool respect)
+  {
+    m_respect_min_size = respect;
+    on_layout_change();
+  }
+
   /** @brief Insert @p elem at cell (@p col, @p row) with @p opts and bind its parent to this Grid. */
   grid_elements_t::iterator add_element(Element* elem, std::uint32_t col, std::uint32_t row, const PositionOptions &opts = PositionOptions{})
   {
@@ -285,6 +312,8 @@ private:
   std::vector<float> m_col_weights, m_row_weights;
 
   px_t m_min_width = 0.0f, m_min_height = 0.0f;
+  WeightMode m_weight_mode = WeightMode::RemainingSpace;
+  bool m_respect_min_size = true;
 };
 
 /** Non-rendering layout spacer with a configurable minimum size. */

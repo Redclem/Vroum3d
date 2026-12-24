@@ -3,20 +3,20 @@
 #include "../core/objects.h"
 #include "../core/update_descriptor_set.hpp"
 #include "../core/vkutil.h"
-#include "gltf_pipeline.hpp"
 #include "../math/mat.hpp"
 #include "../math/vec.hpp"
-#include "tiny_gltf_v3.h"
 #include "../volk_wrapper.h"
+#include "gltf_pipeline.hpp"
+#include "tiny_gltf_v3.h"
 
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <format>
 #include <iostream>
 #include <ktx.h>
 #include <stdexcept>
 #include <string_view>
-#include <vulkan/vulkan_core.h>
 
 using namespace Vroum3d::Core;
 using namespace Vroum3d::Math;
@@ -42,7 +42,7 @@ void GltfLoader::parse_model(const char* file_pth, tg3_model &model)
     tg3_model_free(&model);
     tg3_error_stack_free(&errors);
 
-    throw std::runtime_error("Error loading gltf");
+    throw std::runtime_error(std::format("Error loading gltf file {}", file_pth));
   }
 
   tg3_error_stack_free(&errors);
@@ -190,7 +190,10 @@ void GltfLoader::load_meshes(const char* file_pth)
         }
       }
       GeometryProcessor::print_optimization_stats(scene_opt_stats, file_pth, prim_count);
-      if(m_process_config.generate_meshlets) { GeometryProcessor::print_meshlet_stats(scene_meshlet_stats, file_pth, prim_count); }
+      if(m_process_config.generate_meshlets)
+      {
+        GeometryProcessor::print_meshlet_stats(scene_meshlet_stats, file_pth, prim_count);
+      }
     }
   }
 
@@ -217,8 +220,7 @@ void GltfLoader::load_nodes(const tg3_model* model)
     if(node.weights && node.weights_count > 0)
     {
       m_nodes[nde].weights.resize(node.weights_count);
-      for(uint32_t w = 0; w < node.weights_count; ++w)
-        m_nodes[nde].weights[w] = float(node.weights[w]);
+      for(uint32_t w = 0; w < node.weights_count; ++w) m_nodes[nde].weights[w] = float(node.weights[w]);
     }
     m_nodes[nde].children.reserve(node.children_count);
     for(auto child = node.children, end = node.children + node.children_count; child != end; ++child)
@@ -230,7 +232,8 @@ void GltfLoader::load_nodes(const tg3_model* model)
   }
 
   auto compute_node = [&](auto cn, int32_t nde, const dmat4 &transform, const dmat3 &normal_transform) {
-    if(computed[nde]) return;
+    if(computed[nde])
+      return;
 
     const auto &node = model->nodes[nde];
 
@@ -267,7 +270,8 @@ void GltfLoader::load_nodes(const tg3_model* model)
 
   for(uint32_t nde(0); nde != model->nodes_count; ++nde)
   {
-    if(!ischild[nde]) compute_node(compute_node, nde, dmat4::identity(), dmat3::identity());
+    if(!ischild[nde])
+      compute_node(compute_node, nde, dmat4::identity(), dmat3::identity());
   }
 }
 
@@ -319,8 +323,7 @@ void GltfLoader::extract_collision_meshes(const tg3_model* model)
       else
       {
         indices.resize(positions.size());
-        for(uint32_t k = 0; k < uint32_t(indices.size()); ++k)
-          indices[k] = k;
+        for(uint32_t k = 0; k < uint32_t(indices.size()); ++k) indices[k] = k;
       }
 
       const std::size_t n_tris = indices.size() / 3;
@@ -351,8 +354,7 @@ void GltfLoader::load_mesh(const tg3_model* model, const tg3_mesh* mesh_ptr, Mes
   if(mesh_ptr->weights && mesh_ptr->weights_count > 0)
   {
     mesh.default_weights.resize(mesh_ptr->weights_count);
-    for(uint32_t w = 0; w < mesh_ptr->weights_count; ++w)
-      mesh.default_weights[w] = float(mesh_ptr->weights[w]);
+    for(uint32_t w = 0; w < mesh_ptr->weights_count; ++w) mesh.default_weights[w] = float(mesh_ptr->weights[w]);
   }
   mesh.morph_target_names.clear();
   if(mesh_ptr->ext.extras && mesh_ptr->ext.extras->type == TG3_VALUE_OBJECT)
@@ -511,7 +513,8 @@ void GltfLoader::load_image(const tg3_model* model, const tg3_image* image_ptr, 
 
     stb_image.data.reset(stbi_load_from_memory(data_ptr, data_len, &image.w, &image.h, &chans, 4));
 
-    if(!stb_image.data) throw std::runtime_error("Could not load gltf image");
+    if(!stb_image.data)
+      throw std::runtime_error("Could not load gltf image");
 
     image.source_image = std::move(stb_image);
     image.miplevels = 1;
@@ -532,15 +535,32 @@ void GltfLoader::assemble_primitive(const tg3_model* model, const tg3_primitive*
 
     if(!strcmp(att.key.data, "POSITION"))
       position = att.value;
-    else if(!strcmp(att.key.data, "NORMAL")) { normal = att.value; }
-    else if(!strcmp(att.key.data, "TANGENT")) { tangent = att.value; }
-    else if(!strcmp(att.key.data, "TEXCOORD_0")) { texcoord = att.value; }
-    else if(!strcmp(att.key.data, "JOINTS_0")) { joints0 = att.value; }
-    else if(!strcmp(att.key.data, "WEIGHTS_0")) { weights0 = att.value; }
+    else if(!strcmp(att.key.data, "NORMAL"))
+    {
+      normal = att.value;
+    }
+    else if(!strcmp(att.key.data, "TANGENT"))
+    {
+      tangent = att.value;
+    }
+    else if(!strcmp(att.key.data, "TEXCOORD_0"))
+    {
+      texcoord = att.value;
+    }
+    else if(!strcmp(att.key.data, "JOINTS_0"))
+    {
+      joints0 = att.value;
+    }
+    else if(!strcmp(att.key.data, "WEIGHTS_0"))
+    {
+      weights0 = att.value;
+    }
   }
 
-  if(position < 0) throw std::runtime_error("Could not assemble primitive, no POSITION attribute.");
-  if(prim_ptr->material < 0) throw std::runtime_error("Missing material in gltf file");
+  if(position < 0)
+    throw std::runtime_error("Could not assemble primitive, no POSITION attribute.");
+  if(prim_ptr->material < 0)
+    throw std::runtime_error("Missing material in gltf file");
 
   prim.geometry.clear();
 
@@ -653,8 +673,7 @@ void GltfLoader::load_skins(const tg3_model* model)
       dst.name.assign(src.name.data, src.name.len);
     dst.skeleton = src.skeleton;
     dst.joints.resize(src.joints_count);
-    for(uint32_t j = 0; j < src.joints_count; ++j)
-      dst.joints[j] = uint32_t(src.joints[j]);
+    for(uint32_t j = 0; j < src.joints_count; ++j) dst.joints[j] = uint32_t(src.joints[j]);
 
     if(src.inverse_bind_matrices >= 0 && uint32_t(src.inverse_bind_matrices) < model->accessors_count)
     {
@@ -837,14 +856,16 @@ void GltfLoader::upload(bool images_only)
 
   VkDeviceSize staging_size(0);
 
-  if((m_meshes.empty() || images_only) && m_images.empty()) return;
+  if((m_meshes.empty() || images_only) && m_images.empty())
+    return;
 
   for(auto &img: m_images)
   {
     ii.extent = {uint32_t(img.w), uint32_t(img.h), 1};
     ii.format = img.format();
 
-    if(img.use == Image::Use::NORMAL && (!img.is_ktx() || m_normal_transcode_format == KTX_TTF_RGBA32)) ii.format = VK_FORMAT_R8G8_UNORM;
+    if(img.use == Image::Use::NORMAL && (!img.is_ktx() || m_normal_transcode_format == KTX_TTF_RGBA32))
+      ii.format = VK_FORMAT_R8G8_UNORM;
 
     ii.mipLevels = img.miplevels;
 
@@ -992,7 +1013,8 @@ void GltfLoader::upload(bool images_only)
 
 void GltfLoader::write_texture_set(VkDescriptorSet ds, uint32_t binding)
 {
-  if(m_images.empty()) return;
+  if(m_images.empty())
+    return;
 
   std::vector<VkDescriptorImageInfo> images(m_images.size());
 
@@ -1007,7 +1029,8 @@ void GltfLoader::write_texture_set(VkDescriptorSet ds, uint32_t binding)
 
 void GltfLoader::write_samplers_set(VkDescriptorSet ds, uint32_t binding)
 {
-  if(m_samplers.empty()) return;
+  if(m_samplers.empty())
+    return;
 
   std::vector<VkDescriptorImageInfo> samplers(m_samplers.size());
 
@@ -1322,7 +1345,10 @@ void GltfLoader::choose_texture_transcode_format()
   };
 
 
-  if(check_format_support(VK_FORMAT_ASTC_4x4_SRGB_BLOCK)) { m_color_texture_transcode_format = KTX_TTF_ASTC_4x4_RGBA; }
+  if(check_format_support(VK_FORMAT_ASTC_4x4_SRGB_BLOCK))
+  {
+    m_color_texture_transcode_format = KTX_TTF_ASTC_4x4_RGBA;
+  }
   else if(check_format_support(VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK) && check_format_support(VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK))
     m_color_texture_transcode_format = KTX_TTF_ETC;
   else if(check_format_support(VK_FORMAT_BC7_SRGB_BLOCK))
@@ -1345,10 +1371,12 @@ void GltfLoader::choose_texture_transcode_format()
 void GltfLoader::find_image_uses(const tg3_model* model)
 {
   auto reg_use = [&](int32_t tex_id, Image::Use use) {
-    if(tex_id < 0) return;
+    if(tex_id < 0)
+      return;
     auto &tex = m_textures[tex_id];
 
-    if(!tex.img) return;
+    if(!tex.img)
+      return;
     auto &img = *tex.img;
     img.use = use;
   };

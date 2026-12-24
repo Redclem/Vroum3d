@@ -279,6 +279,68 @@ public:
   bool play_animation(std::size_t clip_index, bool loop = true, float speed = 1.0f);
 
   /**
+   * @brief Smoothly crossfade from currently active animation(s) to a named clip.
+   * @param clip_name     Name of the target animation clip in the source ModelAsset.
+   * @param fade_duration Transition duration in seconds (<= 0 performs an immediate cut).
+   * @param loop          Whether the target clip loops.
+   * @param speed         Playback speed multiplier.
+   * @param sync_phase    If true, start the target clip at the normalized cycle phase of the primary active layer.
+   * @return True if the clip was found and the transition started.
+   */
+  bool crossfade_animation(std::string_view clip_name, float fade_duration = 0.2f, bool loop = true, float speed = 1.0f, bool sync_phase = false);
+
+  /**
+   * @brief Smoothly crossfade from currently active animation(s) to a clip by index.
+   * @param clip_index    Index of the target animation clip in the source ModelAsset.
+   * @param fade_duration Transition duration in seconds (<= 0 performs an immediate cut).
+   * @param loop          Whether the target clip loops.
+   * @param speed         Playback speed multiplier.
+   * @param sync_phase    If true, start the target clip at the normalized cycle phase of the primary active layer.
+   * @return True if the clip index is valid and the transition started.
+   */
+  bool crossfade_animation(std::size_t clip_index, float fade_duration = 0.2f, bool loop = true, float speed = 1.0f, bool sync_phase = false);
+
+  /**
+   * @brief Add an animation layer for manual multi-clip mixing.
+   * @param clip_name Name of the animation clip in the source ModelAsset.
+   * @param weight    Initial blend weight.
+   * @param loop      Whether the clip loops.
+   * @param speed     Playback speed multiplier.
+   * @return Layer index, or -1 if the clip was not found or the handle is invalid.
+   */
+  std::int32_t add_animation_layer(std::string_view clip_name, float weight = 1.0f, bool loop = true, float speed = 1.0f);
+
+  /**
+   * @brief Add an animation layer by clip index for manual multi-clip mixing.
+   * @param clip_index Index of the animation clip in the source ModelAsset.
+   * @param weight     Initial blend weight.
+   * @param loop       Whether the clip loops.
+   * @param speed      Playback speed multiplier.
+   * @return Layer index, or -1 if the index is out of range or the handle is invalid.
+   */
+  std::int32_t add_animation_layer(std::size_t clip_index, float weight = 1.0f, bool loop = true, float speed = 1.0f);
+
+  /**
+   * @brief Set the manual blend weight of an active animation layer.
+   * @param layer_index Layer index returned by add_animation_layer().
+   * @param weight      New blend weight.
+   */
+  void set_animation_layer_weight(std::size_t layer_index, float weight);
+
+  /**
+   * @brief Set the playback speed of an active animation layer.
+   * @param layer_index Layer index returned by add_animation_layer().
+   * @param speed       Playback speed multiplier.
+   */
+  void set_animation_layer_speed(std::size_t layer_index, float speed);
+
+  /**
+   * @brief Remove an active animation layer by index.
+   * @param layer_index Layer index to remove.
+   */
+  void remove_animation_layer(std::size_t layer_index);
+
+  /**
    * @brief Stop the currently playing animation on this object.
    */
   void stop_animation();

@@ -294,5 +294,30 @@ int main(int, char*[])
   Rect hl_r = hl_frame.highlight_rect();
   check(hl_r.x == 6.0f && hl_r.y == 6.0f && hl_r.w == 88.0f && hl_r.h == 28.0f);
 
+  // Grid WeightMode::Proportional with and without respect_min_size
+  Spacer p_small(nullptr, 40.0f, 20.0f);
+  Spacer p_large(nullptr, 220.0f, 20.0f);
+  Grid pgrid(nullptr);
+  pgrid.set_weight_mode(Grid::WeightMode::Proportional);
+  pgrid.set_col_weight(0, 1.0f);
+  pgrid.set_col_weight(1, 1.0f);
+  pgrid.add_element(&p_small, 0, 0);
+  pgrid.add_element(&p_large, 1, 0);
+  pgrid.set_position({0.0f, 0.0f, 300.0f, 40.0f});
+  pgrid.arrange();
+
+  // respect_min_size == true (default): p_large (min 220 > 150) clamps to 220, p_small gets 80
+  check(p_large.position().w == 220.0f && p_small.position().w == 80.0f);
+
+  // When both fit within their proportional share (total 500 -> 250 each), they are equal
+  pgrid.set_position({0.0f, 0.0f, 500.0f, 40.0f});
+  pgrid.arrange();
+  check(p_small.position().w == 250.0f && p_large.position().w == 250.0f);
+
+  // respect_min_size == false: pure proportional even below min size
+  pgrid.set_position({0.0f, 0.0f, 300.0f, 40.0f});
+  pgrid.set_respect_min_size(false);
+  check(p_small.position().w == 150.0f && p_large.position().w == 150.0f);
+
   return 0;
 }

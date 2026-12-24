@@ -164,19 +164,74 @@ void Grid::arrange()
   std::size_t n_cols = m_min_col_width.size();
   std::size_t n_rows = m_min_row_height.size();
 
-  float total_col_weight = 0.0f;
-  for(std::size_t c = 0; c < n_cols; ++c) total_col_weight += col_weight(std::uint32_t(c));
+  auto distribute_sizes = [&](px_t total_size, const std::vector<px_t> &mins, auto weight_fn) {
+    std::size_t n = mins.size();
+    std::vector<px_t> out(n, 0.0f);
 
-  float total_row_weight = 0.0f;
-  for(std::size_t r = 0; r < n_rows; ++r) total_row_weight += row_weight(std::uint32_t(r));
+    if(m_weight_mode == WeightMode::RemainingSpace)
+    {
+      px_t sum_min = std::accumulate(mins.begin(), mins.end(), 0.0f);
+      px_t extra = m_respect_min_size ? std::max(0.0f, total_size - sum_min) : (total_size - sum_min);
+      float total_w = 0.0f;
+      for(std::size_t i = 0; i < n; ++i) total_w += weight_fn(std::uint32_t(i));
+      for(std::size_t i = 0; i < n; ++i)
+        out[i] = std::max(0.0f, mins[i] + (total_w > 0.0f ? extra * (weight_fn(std::uint32_t(i)) / total_w) : 0.0f));
+      return out;
+    }
 
-  px_t extra_w = std::max(0.0f, position().w - m_min_width);
-  px_t extra_h = std::max(0.0f, position().h - m_min_height);
+    if(!m_respect_min_size)
+    {
+      float total_w = 0.0f;
+      for(std::size_t i = 0; i < n; ++i) total_w += weight_fn(std::uint32_t(i));
+      for(std::size_t i = 0; i < n; ++i) out[i] = (total_w > 0.0f) ? (total_size * (weight_fn(std::uint32_t(i)) / total_w)) : 0.0f;
+      return out;
+    }
 
-  std::vector<px_t> col_w(n_cols), row_h(n_rows);
-  for(std::size_t c = 0; c < n_cols; ++c) col_w[c] = m_min_col_width[c] + (total_col_weight > 0.0f ? extra_w * (col_weight(std::uint32_t(c)) / total_col_weight) : 0.0f);
+    std::vector<bool> locked(n, false);
+    px_t rem_size = total_size;
+    for(std::size_t i = 0; i < n; ++i) out[i] = mins[i];
 
-  for(std::size_t r = 0; r < n_rows; ++r) row_h[r] = m_min_row_height[r] + (total_row_weight > 0.0f ? extra_h * (row_weight(std::uint32_t(r)) / total_row_weight) : 0.0f);
+    while(true)
+    {
+      float rem_weight = 0.0f;
+      for(std::size_t i = 0; i < n; ++i)
+      {
+        if(!locked[i])
+          rem_weight += weight_fn(std::uint32_t(i));
+      }
+      if(rem_weight <= 0.0f)
+        break;
+
+      bool changed = false;
+      px_t avail = std::max(0.0f, rem_size);
+      for(std::size_t i = 0; i < n; ++i)
+      {
+        if(locked[i])
+          continue;
+        px_t share = avail * (weight_fn(std::uint32_t(i)) / rem_weight);
+        if(share < mins[i])
+        {
+          out[i] = mins[i];
+          locked[i] = true;
+          rem_size -= mins[i];
+          changed = true;
+        }
+      }
+      if(!changed)
+      {
+        for(std::size_t i = 0; i < n; ++i)
+        {
+          if(!locked[i])
+            out[i] = avail * (weight_fn(std::uint32_t(i)) / rem_weight);
+        }
+        break;
+      }
+    }
+    return out;
+  };
+
+  std::vector<px_t> col_w = distribute_sizes(position().w, m_min_col_width, [&](std::uint32_t c) { return col_weight(c); });
+  std::vector<px_t> row_h = distribute_sizes(position().h, m_min_row_height, [&](std::uint32_t r) { return row_weight(r); });
 
   std::vector<px_t> col_x(n_cols), row_y(n_rows);
   std::exclusive_scan(col_w.begin(), col_w.end(), col_x.begin(), position().x);

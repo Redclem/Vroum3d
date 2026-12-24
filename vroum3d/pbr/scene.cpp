@@ -510,7 +510,9 @@ void PbrScene::update_animations(float dt)
     if(obj.has_animation)
     {
       obj.anim_player.advance(dt, *this);
-      if(obj.has_bone_morphs)
+      if(obj.anim_player.empty())
+        obj.has_animation = false;
+      if(obj.has_bone_morphs || obj.anim_player.layer_count() != 1)
         apply_object_pose(obj);
     }
   }
@@ -667,9 +669,89 @@ void SceneObject::stop_animation()
   if(!valid())
     return;
   auto &rec = m_scene->m_objects[m_id];
+  rec.anim_player.clear_layers();
   rec.has_animation = false;
-  if(rec.has_bone_morphs)
-    m_scene->apply_object_pose(rec);
+  m_scene->apply_object_pose(rec);
+}
+
+bool SceneObject::crossfade_animation(std::string_view clip_name, float fade_duration, bool loop, float speed, bool sync_phase)
+{
+  if(!valid())
+    return false;
+  const auto* a = asset();
+  if(!a)
+    return false;
+  const int32_t idx = a->find_animation(clip_name);
+  if(idx < 0)
+    return false;
+  return crossfade_animation(std::size_t(idx), fade_duration, loop, speed, sync_phase);
+}
+
+bool SceneObject::crossfade_animation(std::size_t clip_index, float fade_duration, bool loop, float speed, bool sync_phase)
+{
+  if(!valid())
+    return false;
+  auto &rec = m_scene->m_objects[m_id];
+  if(!rec.asset || clip_index >= rec.asset->animations().size())
+    return false;
+  if(!rec.has_animation || rec.anim_player.empty())
+    rec.anim_player.set_binding(rec.node_map, rec.node_to_instance);
+  rec.anim_player.crossfade(rec.asset->animations()[clip_index], fade_duration, loop, speed, sync_phase);
+  rec.has_animation = true;
+  return true;
+}
+
+int32_t SceneObject::add_animation_layer(std::string_view clip_name, float weight, bool loop, float speed)
+{
+  if(!valid())
+    return -1;
+  const auto* a = asset();
+  if(!a)
+    return -1;
+  const int32_t idx = a->find_animation(clip_name);
+  if(idx < 0)
+    return -1;
+  return add_animation_layer(std::size_t(idx), weight, loop, speed);
+}
+
+int32_t SceneObject::add_animation_layer(std::size_t clip_index, float weight, bool loop, float speed)
+{
+  if(!valid())
+    return -1;
+  auto &rec = m_scene->m_objects[m_id];
+  if(!rec.asset || clip_index >= rec.asset->animations().size())
+    return -1;
+  if(!rec.has_animation || rec.anim_player.empty())
+    rec.anim_player.set_binding(rec.node_map, rec.node_to_instance);
+  const std::size_t layer_idx = rec.anim_player.add_layer(rec.asset->animations()[clip_index], weight, loop, speed);
+  rec.has_animation = true;
+  return int32_t(layer_idx);
+}
+
+void SceneObject::set_animation_layer_weight(std::size_t layer_index, float weight)
+{
+  if(!valid())
+    return;
+  auto &rec = m_scene->m_objects[m_id];
+  rec.anim_player.set_layer_weight(layer_index, weight);
+}
+
+void SceneObject::set_animation_layer_speed(std::size_t layer_index, float speed)
+{
+  if(!valid())
+    return;
+  auto &rec = m_scene->m_objects[m_id];
+  rec.anim_player.set_layer_speed(layer_index, speed);
+}
+
+void SceneObject::remove_animation_layer(std::size_t layer_index)
+{
+  if(!valid())
+    return;
+  auto &rec = m_scene->m_objects[m_id];
+  rec.anim_player.remove_layer(layer_index);
+  rec.has_animation = !rec.anim_player.empty();
+  m_scene->apply_object_pose(rec);
 }
 
 void SceneObject::set_animation_time(float time)

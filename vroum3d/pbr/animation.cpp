@@ -210,80 +210,381 @@ void AnimationSampler::sample_weights(float time, std::vector<float> &out) const
     out[i] = p0[i] + t * (p1[i] - p0[i]);
 }
 
+void AnimationPlayer::set_binding(std::vector<uint32_t> node_map, std::vector<int32_t> node_to_mesh_instance)
+{
+  m_binding.node_map = std::move(node_map);
+  m_binding.node_to_mesh_instance = std::move(node_to_mesh_instance);
+}
+
 void AnimationPlayer::bind(const AnimationClip &clip, std::vector<uint32_t> node_map, std::vector<int32_t> node_to_mesh_instance)
 {
   m_binding.clip = &clip;
   m_binding.node_map = std::move(node_map);
   m_binding.node_to_mesh_instance = std::move(node_to_mesh_instance);
-  m_time = 0.0f;
+  m_layers.clear();
+  m_layers.push_back(Layer{&clip, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, true, false});
+}
+
+std::size_t AnimationPlayer::add_layer(const AnimationClip &clip, float weight, bool loop, float speed)
+{
+  const float w = std::max(0.0f, weight);
+  m_layers.push_back(Layer{&clip, 0.0f, speed, w, w, 0.0f, loop, false});
+  m_binding.clip = m_layers.front().clip;
+  return m_layers.size() - 1;
+}
+
+void AnimationPlayer::crossfade(const AnimationClip &clip, float fade_duration, bool loop, float speed, bool sync_phase)
+{
+  float start_time = 0.0f;
+  if(sync_phase && !m_layers.empty() && clip.duration > 0.0f)
+  {
+    const Layer* primary = &m_layers.front();
+    for(const auto &l: m_layers)
+    {
+      if(l.weight > primary->weight)
+        primary = &l;
+    }
+    if(primary->clip && primary->clip->duration > 0.0f)
+    {
+      float phase = std::fmod(primary->time / primary->clip->duration, 1.0f);
+      if(phase < 0.0f)
+        phase += 1.0f;
+      start_time = phase * clip.duration;
+    }
+  }
+
+  if(fade_duration <= 0.0f)
+  {
+    m_layers.clear();
+    m_layers.push_back(Layer{&clip, start_time, speed, 1.0f, 1.0f, 0.0f, loop, false});
+    m_binding.clip = &clip;
+    return;
+  }
+
+  const float rate = 1.0f / fade_duration;
+  Layer* existing = nullptr;
+  for(auto &l: m_layers)
+  {
+    if(l.clip == &clip)
+    {
+      existing = &l;
+      l.target_weight = 1.0f;
+      l.fade_rate = rate;
+      l.loop = loop;
+      l.speed = speed;
+      l.remove_when_zero = false;
+    }
+    else
+    {
+      l.target_weight = 0.0f;
+      l.fade_rate = rate;
+      l.remove_when_zero = true;
+    }
+  }
+
+  if(!existing)
+    m_layers.push_back(Layer{&clip, start_time, speed, 0.0f, 1.0f, rate, loop, false});
+
+  m_binding.clip = m_layers.front().clip;
+}
+
+void AnimationPlayer::set_layer_weight(std::size_t layer_idx, float weight)
+{
+  if(layer_idx >= m_layers.size())
+    return;
+  const float w = std::max(0.0f, weight);
+  m_layers[layer_idx].weight = w;
+  m_layers[layer_idx].target_weight = w;
+  m_layers[layer_idx].fade_rate = 0.0f;
+  m_layers[layer_idx].remove_when_zero = false;
+}
+
+void AnimationPlayer::set_layer_speed(std::size_t layer_idx, float speed)
+{
+  if(layer_idx >= m_layers.size())
+    return;
+  m_layers[layer_idx].speed = speed;
+}
+
+void AnimationPlayer::remove_layer(std::size_t layer_idx)
+{
+  if(layer_idx >= m_layers.size())
+    return;
+  m_layers.erase(m_layers.begin() + std::ptrdiff_t(layer_idx));
+  m_binding.clip = m_layers.empty() ? nullptr : m_layers.front().clip;
+}
+
+void AnimationPlayer::clear_layers()
+{
+  m_layers.clear();
+  m_binding.clip = nullptr;
+}
+
+void AnimationPlayer::set_time(float t)
+{
+  if(!m_layers.empty())
+    m_layers.front().time = t;
+}
+
+float AnimationPlayer::time() const
+{
+  return m_layers.empty() ? 0.0f : m_layers.front().time;
+}
+
+void AnimationPlayer::set_speed(float s)
+{
+  if(!m_layers.empty())
+    m_layers.front().speed = s;
+}
+
+float AnimationPlayer::speed() const
+{
+  return m_layers.empty() ? 1.0f : m_layers.front().speed;
+}
+
+void AnimationPlayer::set_loop(bool loop)
+{
+  if(!m_layers.empty())
+    m_layers.front().loop = loop;
+}
+
+bool AnimationPlayer::loop() const
+{
+  return m_layers.empty() ? true : m_layers.front().loop;
 }
 
 void AnimationPlayer::advance(float dt, PbrScene &scene)
 {
-  if(!m_binding.clip)
+  if(m_layers.empty())
     return;
 
-  m_time += dt * m_speed;
-  const float dur = m_binding.clip->duration;
-  if(dur > 0.0f)
+  for(auto &l: m_layers)
   {
-    if(m_loop)
+    if(!l.clip)
+      continue;
+
+    l.time += dt * l.speed;
+    const float dur = l.clip->duration;
+    if(dur > 0.0f)
     {
-      m_time = std::fmod(m_time, dur);
-      if(m_time < 0.0f)
-        m_time += dur;
+      if(l.loop)
+      {
+        l.time = std::fmod(l.time, dur);
+        if(l.time < 0.0f)
+          l.time += dur;
+      }
+      else
+      {
+        l.time = std::clamp(l.time, 0.0f, dur);
+      }
     }
     else
     {
-      m_time = std::clamp(m_time, 0.0f, dur);
+      l.time = 0.0f;
+    }
+
+    if(l.fade_rate > 0.0f)
+    {
+      const float step = l.fade_rate * dt;
+      if(l.weight < l.target_weight)
+        l.weight = std::min(l.target_weight, l.weight + step);
+      else if(l.weight > l.target_weight)
+        l.weight = std::max(l.target_weight, l.weight - step);
+
+      if(std::abs(l.weight - l.target_weight) <= 1e-6f)
+      {
+        l.weight = l.target_weight;
+        l.fade_rate = 0.0f;
+      }
     }
   }
-  else
-  {
-    m_time = 0.0f;
-  }
+
+  std::erase_if(m_layers, [](const Layer &l) { return l.remove_when_zero && l.weight <= 1e-6f; });
+  m_binding.clip = m_layers.empty() ? nullptr : m_layers.front().clip;
 
   apply(scene);
 }
 
 void AnimationPlayer::apply(PbrScene &scene) const
 {
-  if(!m_binding.clip)
+  if(m_layers.empty())
     return;
 
-  std::vector<float> tmp_weights;
-  for(const auto &ch: m_binding.clip->channels)
+  // Fast path: single full-weight layer
+  if(m_layers.size() == 1 && m_layers[0].clip && m_layers[0].weight >= 1.0f - 1e-5f)
   {
-    if(ch.target_node < 0 || std::size_t(ch.target_node) >= m_binding.node_map.size())
-      continue;
-    if(ch.sampler_index >= m_binding.clip->samplers.size())
-      continue;
-
-    const uint32_t scene_node = m_binding.node_map[ch.target_node];
-    const auto &sampler = m_binding.clip->samplers[ch.sampler_index];
-
-    switch(ch.path)
+    const auto &l = m_layers[0];
+    std::vector<float> tmp_weights;
+    for(const auto &ch: l.clip->channels)
     {
-    case AnimationChannel::Path::TRANSLATION:
-      scene.set_node_translation(scene_node, sampler.sample_vec3(m_time));
-      break;
-    case AnimationChannel::Path::ROTATION:
-      scene.set_node_rotation(scene_node, sampler.sample_quat(m_time));
-      break;
-    case AnimationChannel::Path::SCALE:
-      scene.set_node_scale(scene_node, sampler.sample_vec3(m_time));
-      break;
-    case AnimationChannel::Path::WEIGHTS:
-      if(std::size_t(ch.target_node) < m_binding.node_to_mesh_instance.size())
+      if(ch.target_node < 0 || std::size_t(ch.target_node) >= m_binding.node_map.size())
+        continue;
+      if(ch.sampler_index >= l.clip->samplers.size())
+        continue;
+
+      const uint32_t scene_node = m_binding.node_map[ch.target_node];
+      if(scene_node == 0xFFFFFFFFu)
+        continue;
+      const auto &sampler = l.clip->samplers[ch.sampler_index];
+
+      switch(ch.path)
       {
-        const int32_t inst_idx = m_binding.node_to_mesh_instance[ch.target_node];
-        if(inst_idx >= 0)
+      case AnimationChannel::Path::TRANSLATION:
+        scene.set_node_translation(scene_node, sampler.sample_vec3(l.time));
+        break;
+      case AnimationChannel::Path::ROTATION:
+        scene.set_node_rotation(scene_node, sampler.sample_quat(l.time));
+        break;
+      case AnimationChannel::Path::SCALE:
+        scene.set_node_scale(scene_node, sampler.sample_vec3(l.time));
+        break;
+      case AnimationChannel::Path::WEIGHTS:
+        if(std::size_t(ch.target_node) < m_binding.node_to_mesh_instance.size())
         {
-          sampler.sample_weights(m_time, tmp_weights);
-          scene.mesh_instance(uint32_t(inst_idx)).morph_weights = tmp_weights;
+          const int32_t inst_idx = m_binding.node_to_mesh_instance[ch.target_node];
+          if(inst_idx >= 0)
+          {
+            sampler.sample_weights(l.time, tmp_weights);
+            scene.mesh_instance(uint32_t(inst_idx)).morph_weights = tmp_weights;
+          }
         }
+        break;
       }
-      break;
+    }
+    return;
+  }
+
+  // Multi-layer / partial-weight blend path
+  struct NodeAccum
+  {
+    vec3 t_acc{0.0f, 0.0f, 0.0f};
+    float t_w = 0.0f;
+    vec4 r_acc{0.0f, 0.0f, 0.0f, 0.0f};
+    float r_w = 0.0f;
+    vec3 s_acc{0.0f, 0.0f, 0.0f};
+    float s_w = 0.0f;
+  };
+
+  struct MorphAccum
+  {
+    std::vector<float> weights;
+    float w = 0.0f;
+  };
+
+  std::vector<NodeAccum> node_accum(m_binding.node_map.size());
+  std::unordered_map<uint32_t, MorphAccum> morph_accum;
+  std::vector<float> tmp_weights;
+
+  for(const auto &l: m_layers)
+  {
+    if(!l.clip || l.weight <= 1e-6f)
+      continue;
+    const float w = l.weight;
+
+    for(const auto &ch: l.clip->channels)
+    {
+      if(ch.target_node < 0 || std::size_t(ch.target_node) >= m_binding.node_map.size())
+        continue;
+      if(ch.sampler_index >= l.clip->samplers.size())
+        continue;
+
+      const uint32_t scene_node = m_binding.node_map[ch.target_node];
+      if(scene_node == 0xFFFFFFFFu)
+        continue;
+      const auto &sampler = l.clip->samplers[ch.sampler_index];
+      auto &na = node_accum[ch.target_node];
+
+      switch(ch.path)
+      {
+      case AnimationChannel::Path::TRANSLATION:
+        na.t_acc += sampler.sample_vec3(l.time) * w;
+        na.t_w += w;
+        break;
+      case AnimationChannel::Path::ROTATION:
+      {
+        vec4 q = normalize_quat(sampler.sample_quat(l.time));
+        if(na.r_w > 0.0f)
+        {
+          const float dot = na.r_acc.x * q.x + na.r_acc.y * q.y + na.r_acc.z * q.z + na.r_acc.w * q.w;
+          if(dot < 0.0f)
+            q = {-q.x, -q.y, -q.z, -q.w};
+        }
+        na.r_acc += q * w;
+        na.r_w += w;
+        break;
+      }
+      case AnimationChannel::Path::SCALE:
+        na.s_acc += sampler.sample_vec3(l.time) * w;
+        na.s_w += w;
+        break;
+      case AnimationChannel::Path::WEIGHTS:
+        if(std::size_t(ch.target_node) < m_binding.node_to_mesh_instance.size())
+        {
+          const int32_t inst_idx = m_binding.node_to_mesh_instance[ch.target_node];
+          if(inst_idx >= 0)
+          {
+            sampler.sample_weights(l.time, tmp_weights);
+            auto &ma = morph_accum[uint32_t(inst_idx)];
+            if(ma.weights.size() < tmp_weights.size())
+              ma.weights.resize(tmp_weights.size(), 0.0f);
+            for(std::size_t i = 0; i < tmp_weights.size(); ++i) ma.weights[i] += tmp_weights[i] * w;
+            ma.w += w;
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  for(std::size_t i = 0; i < m_binding.node_map.size(); ++i)
+  {
+    const uint32_t scene_node = m_binding.node_map[i];
+    if(scene_node == 0xFFFFFFFFu)
+      continue;
+    const auto &na = node_accum[i];
+
+    if(na.t_w > 1e-6f)
+    {
+      vec3 t = na.t_acc / na.t_w;
+      if(na.t_w < 1.0f - 1e-5f)
+      {
+        const vec3 &rest_t = scene.node(scene_node).local.translation;
+        t = rest_t + (t - rest_t) * na.t_w;
+      }
+      scene.set_node_translation(scene_node, t);
+    }
+    if(na.r_w > 1e-6f)
+    {
+      vec4 r = normalize_quat(na.r_acc);
+      if(na.r_w < 1.0f - 1e-5f)
+      {
+        const vec4 rest_r = normalize_quat(scene.node(scene_node).local.rotation);
+        r = slerp_quat(rest_r, r, na.r_w);
+      }
+      scene.set_node_rotation(scene_node, r);
+    }
+    if(na.s_w > 1e-6f)
+    {
+      vec3 s = na.s_acc / na.s_w;
+      if(na.s_w < 1.0f - 1e-5f)
+      {
+        const vec3 &rest_s = scene.node(scene_node).local.scale;
+        s = rest_s + (s - rest_s) * na.s_w;
+      }
+      scene.set_node_scale(scene_node, s);
+    }
+  }
+
+  for(auto &[inst_idx, ma]: morph_accum)
+  {
+    if(ma.w > 1e-6f)
+    {
+      if(ma.w > 1.0f)
+      {
+        const float inv = 1.0f / ma.w;
+        for(float &v: ma.weights) v *= inv;
+      }
+      scene.mesh_instance(inst_idx).morph_weights = std::move(ma.weights);
     }
   }
 }
