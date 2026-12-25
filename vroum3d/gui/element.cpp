@@ -320,10 +320,6 @@ void Grid::compute_min_dimensions()
 
   for(auto &elem: m_grid_elements)
   {
-    auto [w, h] = elem.compute_min_size();
-    w += 2 * elem.pos_options.margin;
-    h += 2 * elem.pos_options.margin;
-
     std::uint32_t c_span = std::max<std::uint32_t>(1, elem.pos_options.col_span);
     std::uint32_t r_span = std::max<std::uint32_t>(1, elem.pos_options.row_span);
 
@@ -331,6 +327,13 @@ void Grid::compute_min_dimensions()
       m_min_col_width.resize(elem.col + c_span, 0.0f);
     if(m_min_row_height.size() < elem.row + r_span)
       m_min_row_height.resize(elem.row + r_span, 0.0f);
+
+    if(!elem.elem->visible())
+      continue;
+
+    auto [w, h] = elem.compute_min_size();
+    w += 2 * elem.pos_options.margin;
+    h += 2 * elem.pos_options.margin;
 
     if(c_span == 1)
       m_min_col_width[elem.col] = std::max(m_min_col_width[elem.col], w);
@@ -340,6 +343,9 @@ void Grid::compute_min_dimensions()
 
   for(const auto &elem: m_grid_elements)
   {
+    if(!elem.elem->visible())
+      continue;
+
     std::uint32_t c_span = std::max<std::uint32_t>(1, elem.pos_options.col_span);
     std::uint32_t r_span = std::max<std::uint32_t>(1, elem.pos_options.row_span);
 

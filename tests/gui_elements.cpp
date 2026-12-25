@@ -319,5 +319,25 @@ int main(int, char*[])
   pgrid.set_respect_min_size(false);
   check(p_small.position().w == 150.0f && p_large.position().w == 150.0f);
 
+  // Invisible elements skip min_size and margin in Grid::compute_min_dimensions(), while weights still apply
+  Spacer vis_sp(nullptr, 50.0f, 20.0f);
+  Spacer hid_sp(nullptr, 80.0f, 40.0f);
+  hid_sp.hide();
+
+  Grid vis_grid(nullptr);
+  Grid::PositionOptions marg_opts;
+  marg_opts.margin = 10.0f;
+  vis_grid.set_col_weight(0, 1.0f);
+  vis_grid.set_col_weight(1, 1.0f);
+  vis_grid.add_element(&vis_sp, 0, 0, marg_opts);
+  vis_grid.add_element(&hid_sp, 1, 0, marg_opts);
+
+  Extent vis_min = vis_grid.get_min_dimensions();
+  check(vis_min.w == 70.0f && vis_min.h == 40.0f); // only vis_sp (50+20, 20+20), hid_sp skipped
+  vis_grid.set_position({0.0f, 0.0f, 170.0f, 40.0f});
+  vis_grid.arrange();
+  // Remaining 100px split equally (weight 1:1) -> col 0 gets 70+50=120 (vis_sp=100), col 1 gets 0+50=50
+  check(vis_sp.position().w == 100.0f);
+
   return 0;
 }
